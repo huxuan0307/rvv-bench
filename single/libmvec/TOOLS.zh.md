@@ -22,6 +22,7 @@
 | 单次调用延迟/配对框架 | [延迟与配对框架](latency/README.zh.md) | `script/latency/`；配对构建使用 `--protocol paired` 和显式冻结输入；旧 LAT 单独解析 |
 | 审批/冻结/证据/报告状态 | [workflow/README.md](workflow/README.md) | 显式 `--task`；规范 CSV、审阅和永久证据；不启动仿真 |
 | 正确性源码与主机测试 | [tests/README.md](tests/README.md) | `tests/abi/`、`tests/unit/`、`tests/accuracy/`、`tests/host/`；主机测试不替代 NEMU/RTL |
+| 快速迭代（延迟/吞吐/精度） | [FAST-ITERATION.zh.md](FAST-ITERATION.zh.md) | 三类测试的快档命令、实测墙钟、误差与正式档边界；快档只判退化，不作交付证据 |
 
 共享模块 `script/runner_common.py`、`script/compact_csv.py`、`script/run_emu_backend.py` 不是独立运行入口。
 `script/build.py` 的 `--profile full/format-smoke/n16/grid` 和 `--case` 以 `--help` 为准；当前吞吐协议、CSV

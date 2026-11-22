@@ -1,0 +1,86 @@
+# 延迟、吞吐与精度的快速迭代方案
+
+状态：当前（2026-11-22）。适用于 libmvec 新函数/新实现的功能与性能迭代；正式证据仍以各协议的 full 档为准。
+
+一句话：**快档只回答「这一版比上一版退化了吗」；正式数值一律用 full 档独立运行**。三类测试都用"小样本/快档先跑通 → 判退化 → 再请正式档"的顺序，避免在仿真器启动开销上反复烧时间。
+
+## 0. 通用原则
+
+- 快档与正式档共用同一协议、窗口门限和统计口径，差别只在成本与精度；**不得跨档混算、平均或拼接**。
+- 每类跑完都自带门限（窗口≥20,000 原始周期、稳态窗数达标、CV≤1%、质量和状态均为 passed），由脚本判定并非零退出；**不要手工改 CSV 或拼窗口**，按提示放大 R、缩规模或换 full。
+- 快档结果只能出现在迭代记录里；交付、G4 结论、G5 报告中的数字必须来自 full 档独立运行，并登记档位、R、镜像、工具链/仿真器身份。
+- 墙钟下限主要由仿真器启动决定（SoC 启动约 64–70 万访客周期、gsim 约 1,000–1,400 周期/秒），单镜像下限约 8–11 分钟；与窗口长度关系不大。并发越多单镜像越慢。
+
+## 1. 延迟（配对调用链，`script/latency/iterate_paired.py`）
+
+正式协议：每行一个 `(函数, 探针, K)`，延迟为 K 次串联调用的斜率（cycles/call），包含真实 ABI 调用链；手写链与编译器自动向量化链（`m1_auto`）分开登记。
+
+```sh
+S=<rvv-bench>/single/libmvec/script; DATA=冻结输入目录; OUT=带日期时间的新目录
+python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
+  --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
+  --dramsim3-ini "$DRAM_INI" --functions sin,exp \
+  --probes m1_scalable_unmasked,m1_auto --profile fast --jobs 4 \
+  --output "$OUT" --pair-check --timeout 2h
+```
+
+- 快档：`K=1`、8 轮（稳态窗≥5），`R` 由构建器 `--timing-repeat auto` 按 40,000 周期目标自选，实现变快变慢都不用调参；4 单元并行实测约 **6–7 分钟**。
+- 与正式档（`--profile full`，`K=1,2`）误差：手写链 ≤0.03%；自动向量化链 ≤1%（同 R、同窗口两轮实测约 0.8% 波动）。
+- `--pair-check` 打印自动链与手写链的差，用于确认两套调用路径仍然一致。
+- 输出：`summary.csv`，每行 `median_cycles_per_call`、`min_window_cycles`、`sample_cv`、`quality`、`gate`。
+- 正式档：同命令去掉 `--profile fast`（默认 full）或显式 `--profile full`，独立运行、独立登记。
+
+## 2. 吞吐（库态 A/B，`script/iterate_throughput.py`）
+
+正式协议：每个 `(函数, 模式)` 单独建镜像 → NEMU 预检 → 分片 GSIM → 汇总；十轮中前 3 轮预热、后 7 轮 steady，周期/元素 = 稳态中位窗口 ÷ R ÷ (N·K)。
+
+```sh
+python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
+  --case sin,exp --emu "$EMU" --reference "$REF" --dramsim3-ini "$DRAM_INI" \
+  --profile fast --jobs 10 --output "$OUT" --pair-check --timeout 24h
+```
+
+- 快档（默认）：每个模式单独镜像，`R` 按「30,000 ÷ (N·K·预期周期/元素)」逐模式推算（标量 R=3–26、向量 R=4–14），窗口不足可 `--retry-short-window` 自动放大重跑；`--r-cache` 把本轮实测周期/元素回写，下次直接命中。
+- 实测：20 镜像并行约 **20 分钟**；与正式档（`--profile full`，`R=32`）误差 ≤0.32%（最大 `exp` auto_m8，多数 ≤0.13%）。
+- 门限：7 个 steady 窗、每窗≥20,000 原始周期、CV≤1%、运行与测量状态均 passed。
+- `--pair-check` 打印自动向量化（auto_mN）相对直接调用（direct_mN）的差。
+
+## 3. 精度（真值 ULP 与语义，`script/accuracy/`）
+
+两个层次别混：**G2 的档位是候选筛选标准，G3 的预算是最终交付接口契约**；两者用同一真值 ULP 定义，但候选档不能替代最终档。完整口径见 [accuracy-screening.md](../workflow/docs/accuracy-screening.md)。
+
+快速迭代按"先构建、再小样本采集、最后主机判档"推进：
+
+1. **物化共享头**（主机，秒级）：`gate.py prepare --oracle-dir <压缩oracle> --headers-dir <共享头目录>`。
+2. **构建验证**：`gate.py run --build-only ...` 只验证交叉编译与链接，不跑目标（快）。
+3. **小样本目标采集**（NEMU，最贵的环节）：`rounding_accuracy.py run --samples N --max-instr CAP ...`。`--samples N` 每函数、每入口范围抽取 N 条冻结语料；`CAP` 是该次所有镜像共享的 guest 指令上限。**本轮总预算 1,000,000,000 条 guest 指令是整轮共享的，不是每镜像额度**；先用两个小量点实测指令数与 NEMU 墙钟，再拟合出批量规模。
+4. **完整性核验**：`rounding_accuracy.py analyze ...` 核对原始执行记录、`GOOD TRAP`、`0 < guest_instructions < max_instr`，输出 `lanes.csv.gz` 与 `COMPLETE.csv`。
+5. **主机 MPFR 判档**（采集之后，分钟级）：`mpfr_accuracy.py analyze --profile unit --samples N --max-ulp 1` 与 `--max-ulp 3.5` **用同一份采集各判一次**，不重跑目标；同时给 `精确 oracle`、函数/接口/LMUL、`--capture-complete`。每个样本独立判 pass/fail/unresolved，必需样本缺失或未决不能签收该档。
+6. **行为快查**（不判真值）：`frm_observe.py run` / `compare` 观察五种 frm 下的输出位型、返回 frm/fflags/errno 与粘滞位；`rounding_group_compare.py` 只描述两组差异，不判对错。
+
+- 快档边界：小 `--samples` + 小 `--max-instr` 只用于"路径通不通、采集与判档链路是否可用"；任何 `PASS` 分类、五模式历史分箱、build-only 或主机测试都不是数值通过。
+- 正式档：全冻结 corpus、全样本、最终安装库与消费者 LTO off/on 各自判定；G3 用最终产物重做，G5 由审阅人用原始位型与冻结 oracle 复算。
+
+## 4. 迭代节奏（建议流程）
+
+1. 先跑**最小可证伪样本**：构建/链接、NEMU 预检、小 samples，确认路径、身份和采集完整性。
+2. 再跑对应**快档**判断退化：延迟约 6–7 分钟、吞吐约 20 分钟、精度按小样本批次。
+3. 快档显示无退化后，才申请**正式档**：延迟/吞吐 full 档独立运行，精度全 corpus 采集 + 主机判档。
+4. 每轮审核计轮：同轮返工不计轮，只有定案的有效轮才在审核账 `+1`；轮数上限取冻结索引。
+5. 门限不达标时按脚本提示放大 R / 缩小规模 / 改 full 档重跑；**不手工改 CSV、不拼窗口、不跨档平均**。
+
+## 5. 成本速查
+
+| 测试 | 快档命令 | 实测墙钟 | 与正式档误差 | 正式档 |
+|---|---|---|---|---|
+| 延迟 | `iterate_paired.py --profile fast`（4 单元并行） | 6–7 分钟 | 手写链 ≤0.03%，自动链 ≤1%（约 0.8% 波动） | `--profile full`（K=1,2） |
+| 吞吐 | `iterate_throughput.py --profile fast`（20 镜像并行） | 约 20 分钟 | ≤0.32%（多数 ≤0.13%） | `--profile full`（R=32） |
+| 精度 | `gate.py prepare/--build-only`、小 samples 采集 + 主机 MPFR | 由 guest 指令数决定（先小样本标定） | 真值 ULP 判定本身无档位误差，只有样本/覆盖差异 | 全 corpus + 全样本 + 最终安装库 |
+
+## 6. 身份与证据
+
+- 一次运行内保持同一身份：镜像、构建前缀、仿真器/参考模型、DRAM 配置、冻结输入；跨仿真器不做性能 A/B。
+- 快档只写迭代记录（`rounds/` 或迭代目录），正式档数字进 G4/G5 证据；档位、R、镜像、身份登记到 [证据 schema](../workflow/docs/evidence-schema.md)。
+- 档位变化（阈值、模式矩阵、计时口径）属于合同变更，须 G0 重新批准，不能当作"再迭代一轮"。
+
+相关文档：[延迟框架](../latency/README.zh.md)、[吞吐协议](../throughput/README.md)、[精度筛选](../workflow/docs/accuracy-screening.md)、[G4 档位与自动选参](../workflow/docs/operation.md#g4-快速迭代档测量档位与自动选参)。
