@@ -319,7 +319,6 @@ def audit_performance(text, manifest_case, issues):
             per_round = [row['cycles_per_round'] for row in values]
             repeats = sorted({row['timing_repeat'] for row in values})
             min_window = min(raw_cycles)
-            median_window = statistics.median(raw_cycles)
             mean_window = statistics.fmean(raw_cycles)
             cv = (statistics.stdev(raw_cycles) / mean_window
                   if len(raw_cycles) > 1 and mean_window else None)
@@ -334,13 +333,13 @@ def audit_performance(text, manifest_case, issues):
                 'count': len(values), 'rounds': len(values),
                 'timing_repeat': repeats[0] if len(repeats) == 1 else None,
                 'repeat_span': max(repeats) - min(repeats),
-                'wire_format': wire, 'window_cycles': median_window,
+                'wire_format': wire, 'window_cycles': mean_window,
                 'min_window_cycles': min_window, 'window_ok': window_ok,
                 'cv': cv, 'quality_ok': quality_ok,
-                'median_cycles_raw': median_window,
-                'median_cycles': statistics.median(per_round),
-                'median_cycles_per_call': statistics.median(v / k for v in per_round),
-                'median_cycles_per_element': statistics.median(v / (k * n) for v in per_round),
+                'mean_cycles_raw': mean_window,
+                'mean_cycles': statistics.fmean(per_round),
+                'mean_cycles_per_call': statistics.fmean(v / k for v in per_round),
+                'mean_cycles_per_element': statistics.fmean(v / (k * n) for v in per_round),
             })
         return result
 
@@ -1090,8 +1089,8 @@ def save_reports(run, document):
     group_fields = ['case', 'mode', 'n', 'k', 'phase', 'count', 'rounds',
                     'timing_repeat', 'repeat_span', 'wire_format', 'window_cycles',
                     'min_window_cycles', 'window_ok', 'cv', 'quality_ok',
-                    'median_cycles_raw', 'median_cycles', 'median_cycles_per_call',
-                    'median_cycles_per_element', 'run_status', 'case_status',
+                    'mean_cycles_raw', 'mean_cycles', 'mean_cycles_per_call',
+                    'mean_cycles_per_element', 'run_status', 'case_status',
                     'measurement_valid']
     group_rows = []
     for case in document['cases']:

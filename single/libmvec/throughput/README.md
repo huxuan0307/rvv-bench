@@ -123,13 +123,13 @@ python3 -B single/libmvec/script/perf_compare.py --function log --n 128 --k 1 4 
 - collector 严格解码 v3/v2/kv1，审计样本矩阵、轮次、trap、终态、checksum 类型与工具身份；在 run 目录的
   `reports/` 下写 `samples.csv`、`results.csv`、`groups.csv`、逐 case 的原始 CSV 副本、`results.json`、
   `summary.md`、`dram-config.json`，以及诊断用的 `recovered-samples.csv`/`recovery.json`。`groups.csv`
-  按 case/mode/n/K/phase 汇总 count、rounds、timing_repeat、窗口下限与 CV、quality_ok 和原始/逐元素中位数；
+  按 case/mode/n/K/phase 汇总 count、rounds、timing_repeat、窗口下限与 CV、quality_ok 和原始/逐元素**平均值**；
   `rdcycle`/`empty`/`copy` 控制组只保留原始样本，不进入按元素归一化的汇总，也不作为加速比分母。
   `--require-complete` 对未通过运行返回非 0；部分行只作诊断，不进入有效性能汇总。
 - 仓库不再提供独立 `recover.py`。只有完整运行目录才有审计；仅有截断日志、缺运行元数据时无法完成
   严格验收，也不能把行级回收当作通过。
 - `perf_compare.py` 只比较已验收 CSV 的相同 interface/function/n/K 标签、九个模式、十轮中的 steady
-  周期（按 R 归一），要求两侧 `wire_format` 与 `timing_repeat` 相同；输出 before/after 中位数、
+  周期（按 R 归一），要求两侧 `wire_format` 与 `timing_repeat` 相同；输出 before/after **平均值**、
   `change_pct`、范围和 `checksum_equal`。`--function` 支持全部 14 个可构建函数：log/exp/sin/cos/pow/
   logf/expf/sinf/cosf/powf/log10/atan/atan2/acos。v3 非控制模式必须满足每个稳态窗口 ≥20,000 cycle、
   sample CV ≤1%，差值绝对值 <0.2% 记为 tie；v2/kv1 仅作历史对照，不套用该质量门槛。
@@ -152,7 +152,7 @@ python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
   逐模式推算（默认目标 30,000 原始周期，预期值取自已验收实测表），所以标量镜像用 R=3–26、
   向量镜像用 R=4–14，所有镜像的稳态窗都落在 30k 量级；`--profile full` 是 `R=32` 的正式档。
 - 统计口径与正式解析一致：十轮中前 3 轮预热、后 7 轮 steady，`cycles_per_element` =
-  steady 中位窗口周期 ÷ R ÷ (N·K)；控制列（`rdcycle`/`empty`/`copy`）不作为吞吐。
+  steady S 轮平均窗口周期 ÷ S ÷ R ÷ (N·K)；控制列（`rdcycle`/`empty`/`copy`）不作为吞吐。
 - 门限：root 7 个 steady 窗口、每个 ≥20,000 原始周期、CV ≤1%、运行与测量状态均为 passed；
   任一不满足则非零退出，并在 `summary.csv` 的 `gate` 列写明原因。
 - `--pair-check` 打印自动向量化相对直接调用的差（`auto_mN` vs `direct_mN`），用于确认两套调用路径仍一致。

@@ -82,7 +82,7 @@ class ProfileTests(unittest.TestCase):
 
 
 class AggregateTests(unittest.TestCase):
-    def test_cycles_per_element_uses_steady_median(self):
+    def test_cycles_per_element_uses_steady_mean(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'samples.csv'
             cycles = [1] * 3 + [240_000] * 6 + [240_060]
@@ -92,9 +92,11 @@ class AggregateTests(unittest.TestCase):
         row = rows[0]
         self.assertEqual(row['steady_windows'], 7)
         self.assertEqual(row['min_window_cycles'], 240_000)
-        self.assertAlmostEqual(row['median_window_cycles'], 240_000)
-        # 240000 / R20 / (128*1) = 93.75 周期/元素
-        self.assertAlmostEqual(row['cycles_per_element'], 93.75)
+        # 7 个稳态窗均值 = (240000*6 + 240060) / 7
+        self.assertAlmostEqual(row['mean_window_cycles'], (240_000 * 6 + 240_060) / 7)
+        # mean / R20 / (128*1) = 周期/元素
+        self.assertAlmostEqual(row['cycles_per_element'],
+                               ((240_000 * 6 + 240_060) / 7) / 20 / (128 * 1))
         self.assertEqual(pipeline.gate(row), 'ok')
 
     def test_control_modes_are_skipped(self):
@@ -108,12 +110,24 @@ class AggregateTests(unittest.TestCase):
             result = pipeline.aggregate(path, 'sin')
         self.assertEqual([row['mode'] for row in result], ['auto_m1'])
 
-    def test_short_window_and_cv_are_rejected(self):
+    def test_short_window_passes_when_cv_ok(self):
+        """门禁：(窗口 >= 门限 || CV <= 1%) && 稳态窗数 >= 7 && passed。"""
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'samples.csv'
             write_samples(sample_rows(repeat=12, cycles=[18_000] * 10), path)
             row = pipeline.aggregate(path, 'sin')[0]
-        self.assertIn('窗口', pipeline.gate(row))
+        # 窗口 18000 < 20000，但 CV=0 → 靠 CV 通过
+        self.assertEqual(pipeline.gate(row), 'ok')
+
+    def test_short_window_and_high_cv_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'samples.csv'
+            # 交替值：窗口不足且 CV 远超 1%
+            write_samples(sample_rows(repeat=12, cycles=[18_000, 9_000] * 5), path)
+            row = pipeline.aggregate(path, 'sin')[0]
+        gate = pipeline.gate(row)
+        self.assertIn('窗口', gate)
+        self.assertIn('CV', gate)
 
     def test_failed_measurement_is_rejected(self):
         rows = sample_rows()

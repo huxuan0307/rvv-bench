@@ -37,8 +37,8 @@ class ProfileTests(unittest.TestCase):
 def row(**overrides):
     base = dict(function='sin', probe='m1_auto_unmasked', case='sin|m1|auto|unmasked',
                 K='1', R='6', steady_windows='5', min_window_cycles='34819',
-                median_window_cycles='34820.0',
-                median_cycles_per_call='90.67708333333333',
+                mean_window_cycles='34820.0',
+                mean_cycles_per_call='90.67708333333333',
                 sample_cv='0.0017', quality='eligible')
     base.update(overrides)
     return base

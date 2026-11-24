@@ -32,7 +32,7 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
 
 ## 2. 吞吐（库态 A/B，`script/iterate_throughput.py`）
 
-正式协议：每个 `(函数, 模式)` 单独建镜像 → NEMU 预检 → 分片 GSIM → 汇总；十轮中前 3 轮预热、后 7 轮 steady，周期/元素 = 稳态中位窗口 ÷ R ÷ (N·K)。
+正式协议：每个 `(函数, 模式)` 单独建镜像 → NEMU 预检 → 分片 GSIM → 汇总；十轮中前 3 轮预热、后 7 轮 steady，周期/元素 = 稳态 S 轮平均窗口周期 ÷ R ÷ (N·K)（S=7，即 sum(稳态窗 cycle) ÷ S ÷ R ÷ (N·K)）。
 
 ```sh
 python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \

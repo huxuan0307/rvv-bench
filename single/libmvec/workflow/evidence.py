@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
 from stat import S_IFMT, S_IFREG
-from statistics import median
+from statistics import fmean
 from zipfile import BadZipFile, ZipFile
 
 SCHEMA = "1"
@@ -251,8 +251,8 @@ def comparisons(measurements, runs):
         for (run, case), values in sorted(groups.items()):
             if run != a:
                 continue
-            old = median(normalized(r) for r in values if r["phase"] == "steady")
-            new = median(normalized(r) for r in groups[(b, case)] if r["phase"] == "steady")
+            old = fmean(normalized(r) for r in values if r["phase"] == "steady")
+            new = fmean(normalized(r) for r in groups[(b, case)] if r["phase"] == "steady")
             result.append(dict(pair_id=pair, case_id=case, baseline=old, candidate=new,
                                change_pct=(new / old - 1) * 100, unit=values[0]["unit"]))
     return result

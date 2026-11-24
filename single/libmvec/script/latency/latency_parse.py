@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turn raw ``LAT`` windows into per-K medians and a cycles(K) fit.
+"""Turn raw ``LAT`` windows into per-K means (and medians for reference) plus a cycles(K) fit.
 
 Input is one or more raw stdout logs (or a run directory produced by
 run_latency.py).  Nothing is averaged across phases: only the steady windows
@@ -9,11 +9,11 @@ first/warmup rows stay in ``samples.csv`` so a reviewer can see the settling.
 Outputs (all under --output-dir, all CSV, no JSON):
 
   samples.csv   one row per raw window, tagged with source file and line
-  windows.csv   per (entry, K): n, median, mean, stdev, cv, min, max
+  windows.csv   per (entry, K): n, mean, median, stdev, cv, min, max
   fit.csv       per entry: slope (cycles per chained call), intercept, R^2,
                 worst relative residual, worst CV, K range, input source
 
-The fit is ordinary least squares of median cycles against K.  K = 0 is the
+The fit is ordinary least squares of **mean** cycles against K.  K = 0 is the
 empty window, so the intercept is fixed measurement overhead and the slope is
 the only latency number: cycles per chained call at K >= 1.
 """
@@ -164,7 +164,7 @@ def main(argv=None):
                     help="new directory for samples.csv/windows.csv/fit.csv")
     ap.add_argument("--phase", default=PHASE_STEADY,
                     choices=["steady", "warmup", "first", "all"],
-                    help="which phase feeds the medians and the fit")
+                    help="which phase feeds the means and the fit")
     args = ap.parse_args(argv)
 
     logs = [Path(p) for p in args.log]
@@ -233,7 +233,7 @@ def main(argv=None):
         sd = stdev(cycles)
         window_rows.append({
             "entry": entry, "k": k, "n": len(cycles),
-            "calls": int(median(call_counts)) if call_counts else 0,
+            "calls": int(fmean(call_counts)) if call_counts else 0,
             "median_cycles": med, "mean_cycles": mean(cycles),
             "stdev_cycles": sd, "cv": (sd / mean(cycles)) if mean(cycles) else 0.0,
             "rcv": robust_cv(cycles),
@@ -260,7 +260,7 @@ def main(argv=None):
 
     fit_rows = []
     for entry in sorted({row["entry"] for row in window_rows}):
-        pts = [(row["k"], row["calls"], row["median_cycles"])
+        pts = [(row["k"], row["calls"], row["mean_cycles"])
                for row in window_rows if row["entry"] == entry]
         pts.sort()
         # K = 0 measures an empty window (no loop, no chain) and is a different

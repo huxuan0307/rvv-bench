@@ -237,13 +237,14 @@ class InfraTests(unittest.TestCase):
                             for r in metrics['calibrations']))
         groups = {(g['mode'], g['phase']): g for g in metrics['groups']}
         short = groups['auto_m1', 'steady']
-        self.assertEqual(short['window_cycles'], 40000)
+        # window_cycles 现为稳态窗平均（7 个稳态窗）：(40000*6 + 19999) / 7
+        self.assertAlmostEqual(short['window_cycles'], (40000 * 6 + 19999) / 7)
         self.assertEqual(short['min_window_cycles'], 19999)
         self.assertFalse(short['window_ok'])
         self.assertFalse(short['quality_ok'])
         good = groups['auto_m2', 'steady']
         self.assertTrue(good['quality_ok'])
-        self.assertEqual(good['median_cycles'], 10000)
+        self.assertEqual(good['mean_cycles'], 10000)
         self.assertIsNone(groups['auto_m2', 'first']['window_ok'])
         self.assertFalse(metrics['measurement_valid'])
 

@@ -62,7 +62,7 @@ class CompareTests(unittest.TestCase):
         self.assertTrue(okay)
         self.assertEqual(len(rows), 18)
         selected = next(x for x in rows if x["k"] == 1 and x["mode"] == "auto_m2")
-        self.assertEqual((selected["before_median"], selected["after_median"]), ("100.000", "90.000"))
+        self.assertEqual((selected["before_mean"], selected["after_mean"]), ("100.000", "90.000"))
 
     def test_threshold_inclusive(self):
         at_limit = self.make("limit.csv", overrides={"auto_m2": 90, "direct_m1": 105})
@@ -115,7 +115,7 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(quality["window_cycles"], 40_001)
         rows, _ = self.compare(repeated, repeated)
         control = next(r for r in rows if r["mode"] == "rdcycle")
-        self.assertEqual((control["before_median"], control["window_ok"], control["verdict"]),
+        self.assertEqual((control["before_mean"], control["window_ok"], control["verdict"]),
                          ("3.000", "not_applicable", "diagnostic"))
 
     def test_repeat_required_bounded_and_consistent(self):

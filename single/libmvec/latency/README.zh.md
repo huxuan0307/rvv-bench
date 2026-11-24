@@ -50,8 +50,8 @@ python3 -B "$S/run_paired.py" --manifest "$PAIRED_OUT/manifest.json" \
 python3 -B "$S/paired_parse.py" --run "$RUN" --out "$ANALYSIS"
 ```
 
-- `samples.csv` 保留每轮的阶段、调用数和原始周期；`cells.csv` 按点给出稳态窗数、最小/中位周期、每调用成本、样本 CV 和质量状态。其中 `control` 为零工作诊断，`insufficient-steady`、`short-window`、`unstable` 分别为轮数、窗口和抖动不达标，只有 `eligible` 可用于拟合。
-- `fit.csv` 对同一 case/mode/N/B/S 下至少两个达标的非零 K 点，用中位原始周期除以 R 对调用数除以 R 拟合，含斜率、截距和最大相对残差。`acceptance.csv` 的 `complete` 仅表示单次运行及身份完整，不表示所有点达标，更不是性能 A/B 结论。
+- `samples.csv` 保留每轮的阶段、调用数和原始周期；`cells.csv` 按点给出稳态窗数、最小/平均周期、每调用成本、样本 CV 和质量状态。其中 `control` 为零工作诊断，`insufficient-steady`、`short-window`、`unstable` 分别为轮数、窗口和抖动不达标，只有 `eligible` 可用于拟合。
+- `fit.csv` 对同一 case/mode/N/B/S 下至少两个达标的非零 K 点，用平均原始周期除以 R 对调用数除以 R 拟合，含斜率、截距和最大相对残差。`acceptance.csv` 的 `complete` 仅表示单次运行及身份完整，不表示所有点达标，更不是性能 A/B 结论。
 - `paired_parse.py --manifest FILE --log FILE` 只核对 guest wire，输出 `evidence=diagnostic`，不生成计时 CSV；它不接收旧协议、trace 或不完整前缀。自动短窗预警来自未输出的预测窗；解析核对已有预警，质量仍按实际稳态窗判定。
 - 正式比较需要同配置的独立运行、冻结输入、完整窗口与 oracle、正确 footer、成功退出、单行 RTL Core 0 GOOD TRAP、DiffTest 参考及无错误/禁用证据。trace 镜像只用于参数位追踪，不由当前计时运行器验收；不同模拟器不做性能 A/B。
 
@@ -70,7 +70,7 @@ python3 -B "$S/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
 - `--profile fast`：`K=1`、仍取 8 轮（稳态窗不少于 5 个）。`R` 交给构建器的 `--timing-repeat auto`：先用一个不计入正式轮次的预测窗按 40,000 周期目标自选 `R`，所以实现变快变慢都不用手工调参；`--profile full` 即 `K=1,2` 的正式档。
 - `--pair-check` 打印自动向量化链相对手写链的差，用于确认两套调用方式仍然一致。
 - 门限：`quality=eligible`、最短窗 ≥20,000 cycles、稳态窗 ≥5、样本 CV ≤1%；任一不满足则以非零状态退出并在 `summary.csv` 的 `gate` 列写明原因。
-- `summary.csv` 每行一个 `(函数, 探针, K)`：`median_cycles_per_call` 单次调用中位周期、`min_window_cycles` 最短窗、`sample_cv`、`quality`、`gate`。
+- `summary.csv` 每行一个 `(函数, 探针, K)`：`mean_cycles_per_call` 单次调用平均周期、`min_window_cycles` 最短窗、`sample_cv`、`quality`、`gate`。
 - 已验证的档位等效性：手写链与正式档差 ≤0.03%；自动向量化链在 `exp` 差 +0.03%，但 `sin` 自动链实测有约 0.8% 的运行间波动（同 `R=5`、同 42k 窗口两轮给出 132.7500 与 131.7500），所以自动链的误差承诺是 ≤1%，手写链 ≤0.03%。NEMU 预检每镜像单独进程执行，因为参考模型在同一进程内不能重复运行。
 
 历史闭环延迟（`LAT_*`）见[历史延迟与扩展方法](INTEGRATION.zh.md)。

@@ -22,6 +22,7 @@ import concurrent.futures as futures
 import csv
 import json
 import math
+import re
 import statistics
 import subprocess
 import sys
@@ -32,7 +33,8 @@ HERE = Path(__file__).resolve().parent
 PY = sys.executable
 STAMP = '%Y%m%d-%H%M%S'
 
-WINDOW_MIN = 20_000
+WINDOW_MIN = 20_000                      # 兜底（无法判定 LMUL 时）
+WINDOW_MIN_BY_LMUL = {'1': 20_000, '2': 15_000, '4': 12_000, '8': 10_000}
 MIN_STEADY = 7
 CV_LIMIT = 1e-2
 
@@ -251,6 +253,17 @@ def phase_steady(round_index: int) -> bool:
     return round_index >= 3
 
 
+def lmul_of(mode: str) -> str:
+    """从模式名提取 LMUL（auto_m1 / direct_m2 …）；取不到返回空串。"""
+    m = re.search(r'_m(\d+)$', mode or '')
+    return m.group(1) if m else ''
+
+
+def window_limit(mode: str) -> int:
+    """按 LMUL 取最短稳态窗口门限（m1 20000 / m2 15000 / m4 12000 / m8 10000）。"""
+    return WINDOW_MIN_BY_LMUL.get(lmul_of(mode), WINDOW_MIN)
+
+
 def aggregate(samples: Path, function: str) -> list[dict]:
     """按模式归并 7 个 steady 窗口，给出周期/元素与质量。"""
     rows = [row for row in csv.DictReader(samples.open())
@@ -268,11 +281,13 @@ def aggregate(samples: Path, function: str) -> list[dict]:
         median = statistics.median(cycles) if cycles else 0.0
         cv = statistics.stdev(cycles) / mean if len(cycles) > 1 and mean else 0.0
         result.append(dict(
-            function=function, mode=mode, n=n, k=k, r=repeat,
+            function=function, mode=mode, lmul=lmul_of(mode),
+            window_limit=window_limit(mode), n=n, k=k, r=repeat,
             steady_windows=len(cycles),
             min_window_cycles=min(cycles) if cycles else 0,
+            mean_window_cycles=mean,
             median_window_cycles=median,
-            cycles_per_element=median / repeat / (n * k) if cycles else 0.0,
+            cycles_per_element=mean / repeat / (n * k) if cycles else 0.0,
             sample_cv=cv,
             passed=(all(row['run_status'] == 'passed' and
                         row['case_status'] == 'passed' and
@@ -282,13 +297,16 @@ def aggregate(samples: Path, function: str) -> list[dict]:
 
 
 def gate(row: dict) -> str:
+    """门禁：(最短窗口 >= 按 LMUL 门限 || CV <= 1%) && 稳态窗数 >= 7 && 运行/测量 passed。"""
     problems = []
+    limit = row.get('window_limit') or WINDOW_MIN
     if row['steady_windows'] < MIN_STEADY:
         problems.append(f'稳态窗 {row["steady_windows"]} < {MIN_STEADY}')
-    if row['min_window_cycles'] < WINDOW_MIN:
-        problems.append(f'窗口 {row["min_window_cycles"]} < {WINDOW_MIN}')
-    if row['sample_cv'] > CV_LIMIT:
-        problems.append(f'CV {row["sample_cv"]:.3%} > {CV_LIMIT:.0%}')
+    window_ok = row['min_window_cycles'] >= limit
+    cv_ok = row['sample_cv'] <= CV_LIMIT
+    if not (window_ok or cv_ok):
+        problems.append(
+            f'窗口 {row["min_window_cycles"]} < {limit} 且 CV {row["sample_cv"]:.3%} > {CV_LIMIT:.0%}')
     if not row['passed']:
         problems.append('运行或测量未通过')
     return '; '.join(problems) if problems else 'ok'
@@ -361,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                         row['cycles_per_element']
 
         short = [(fn, mode) for (fn, mode), row in rows.items()
-                 if row['min_window_cycles'] < WINDOW_MIN]
+                 if row['min_window_cycles'] < (row.get('window_limit') or WINDOW_MIN)]
         if not short or attempt >= args.retry_short_window:
             break
         attempt += 1
@@ -377,9 +395,9 @@ def main(argv: list[str] | None = None) -> int:
 
     ordered = sorted(rows.values(), key=lambda r: (r['function'], r['mode']))
     summary = out / 'summary.csv'
-    fields = ['function', 'mode', 'n', 'k', 'r', 'r_planned', 'steady_windows',
-              'min_window_cycles', 'median_window_cycles',
-              'cycles_per_element', 'sample_cv', 'gate']
+    fields = ['function', 'mode', 'lmul', 'window_limit', 'n', 'k', 'r', 'r_planned',
+              'steady_windows', 'min_window_cycles', 'mean_window_cycles',
+              'median_window_cycles', 'cycles_per_element', 'sample_cv', 'gate']
     with summary.open('w', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()

@@ -12,7 +12,7 @@ import csv
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
-from statistics import fmean, median, stdev
+from statistics import fmean, stdev
 
 from runner_common import (CALIBRATION_MODES, CV_MAX, MAX_TIMING_REPEAT,
                            MIN_STEADY, PERF_FUNCTIONS, U64_MAX, WINDOW_MIN)
@@ -22,7 +22,7 @@ MODES = ("scalar_strict", "scalar_fast", "auto_m1", "auto_m2", "direct_m1",
 TARGETS = frozenset(("auto_m1", "auto_m2", "direct_m1", "direct_m2"))
 TIE_MAX = Fraction(1, 500)
 FIELDS = ("interface", "function", "n", "k", "mode", "timing_repeat",
-          "before_median", "after_median", "change_pct", "before_min",
+          "before_mean", "after_mean", "change_pct", "before_min",
           "before_max", "after_min", "after_max", "before_window_cycles",
           "after_window_cycles", "before_cv", "after_cv", "window_ok",
           "verdict", "checksum_equal")
@@ -107,7 +107,7 @@ def read_samples(path: Path, function: str, n: int, batches: tuple[int, ...]):
                 "wire": wire,
                 "standard": wire == "csv3",
                 "window_ok": min(raw_windows) >= WINDOW_MIN if wire == "csv3" else None,
-                "window_cycles": median(raw_windows),
+                "window_cycles": fmean(raw_windows),
                 "min_window_cycles": min(raw_windows),
                 "rounds": len(steady),
                 "cv": stdev(raw_windows) / mean if mean else None,
@@ -152,8 +152,10 @@ def compare(before, after, function: str, n: int, batches: tuple[int, ...], tole
                         if q["cv"] is None or q["cv"] > CV_MAX:
                             raise ValueError(f"CV {q['cv']} 超出门槛 {CV_MAX}: "
                                              f"{label} {function}/{n}/{k}/{mode}")
-                old_med, new_med = median(old), median(new)
-                delta = (new_med - old_med) / old_med if old_med else None
+                # 精确 Fraction 平均（避免 float 在阈值边界上引入误差）
+                old_avg = (sum(old, Fraction(0)) / len(old)) if old else Fraction(0)
+                new_avg = (sum(new, Fraction(0)) / len(new)) if new else Fraction(0)
+                delta = (new_avg - old_avg) / old_avg if old_avg else None
                 change = f"{100 * float(delta):.3f}" if delta is not None else ""
                 if control:
                     verdict = "diagnostic"
@@ -167,8 +169,8 @@ def compare(before, after, function: str, n: int, batches: tuple[int, ...], tole
                         regressed = True
                 result.append(dict(interface=interface, function=function, n=n, k=k,
                                    mode=mode, timing_repeat=old_repeat,
-                                   before_median=_fraction(old_med),
-                                   after_median=_fraction(new_med),
+                                   before_mean=_fraction(old_avg),
+                                   after_mean=_fraction(new_avg),
                                    change_pct=change,
                                    before_min=_fraction(min(old)),
                                    before_max=_fraction(max(old)),

@@ -304,7 +304,7 @@ class ProtocolTests(unittest.TestCase):
             with (out / 'cells.csv').open(newline='') as stream:
                 rows = list(csv.DictReader(stream))
             self.assertEqual([row['quality'] for row in rows], ['control', 'eligible', 'control', 'eligible'])
-            self.assertEqual(float(rows[-1]['median_cycles_per_call']), 32000 / 12)
+            self.assertEqual(float(rows[-1]['mean_cycles_per_call']), 32000 / 12)
             (run / 'reference.so').write_text('different reference')
             with self.assertRaisesRegex(wire.ProtocolError, 'SHA256'):
                 runner.audit_run(run)

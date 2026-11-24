@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import shutil
 import signal
-from statistics import median
 import sys
 import uuid
 
@@ -257,8 +256,8 @@ def report(output, plan, points, warns, checks, receipt):
         samples, cells = csv.writer(s), csv.writer(c)
         columns = ('launch_id', 'case', 'function', 'mode', 'N', 'L', 'B', 'K', 'S', 'R')
         samples.writerow((*columns, 'round', 'phase', 'calls', 'window_cycles'))
-        cells.writerow((*columns, 'steady_windows', 'min_window_cycles', 'median_window_cycles',
-                        'median_cycles_per_call', 'sample_cv', 'quality', 'auto_estimated_cycles'))
+        cells.writerow((*columns, 'steady_windows', 'min_window_cycles', 'mean_window_cycles',
+                        'mean_cycles_per_call', 'sample_cv', 'quality', 'auto_estimated_cycles'))
         for key in plan.points:
             point = points[key]
             idx, mode, n, batch, k, stream = key
@@ -272,13 +271,13 @@ def report(output, plan, points, warns, checks, receipt):
                 if round_ >= 3:
                     steady.append(cycles)
             status, cv = quality(steady, k)
-            med = median([Fraction(v) for v in steady]) if steady else None
+            avg = (sum(Fraction(v) for v in steady) / len(steady)) if steady else None
             if status == 'eligible':
                 group = groups.setdefault((*base, stream), [])
-                group.append((plan.points[key], med / point.repeat))
+                group.append((plan.points[key], avg / point.repeat))
             cells.writerow((*row, len(steady), min(steady) if steady else None,
-                            float(med) if med is not None else None,
-                            float(med / calls) if med is not None and calls else None,
+                            float(avg) if avg is not None else None,
+                            float(avg / calls) if avg is not None and calls else None,
                             cv, status, warns.get(key)))
     with (out / 'fit.csv').open('x', newline='') as f:
         writer = csv.writer(f)

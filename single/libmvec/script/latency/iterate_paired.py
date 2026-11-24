@@ -276,8 +276,8 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = out / 'summary.csv'
     fields = ['function', 'probe', 'case', 'K', 'R', 'steady_windows',
-              'min_window_cycles', 'median_window_cycles',
-              'median_cycles_per_call', 'sample_cv', 'quality', 'gate']
+              'min_window_cycles', 'mean_window_cycles',
+              'mean_cycles_per_call', 'sample_cv', 'quality', 'gate']
     with summary.open('w', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
@@ -289,8 +289,8 @@ def main(argv: list[str] | None = None) -> int:
                 'K': row['K'], 'R': row['R'],
                 'steady_windows': row['steady_windows'],
                 'min_window_cycles': row['min_window_cycles'],
-                'median_window_cycles': row['median_window_cycles'],
-                'median_cycles_per_call': row['median_cycles_per_call'],
+                'mean_window_cycles': row['mean_window_cycles'],
+                'mean_cycles_per_call': row['mean_cycles_per_call'],
                 'sample_cv': row['sample_cv'], 'quality': row['quality'],
                 'gate': gate(row)})
 
@@ -300,13 +300,13 @@ def main(argv: list[str] | None = None) -> int:
     for row in sorted(rows, key=lambda r: (r['function'], r['probe'], int(r['K']))):
         log(f'{row["function"]:<6}{row["probe"]:<26}{row["K"]:>2}'
             f'{row["steady_windows"]:>7}{row["min_window_cycles"]:>10}'
-            f'{float(row["median_cycles_per_call"]):>12.4f}'
+            f'{float(row["mean_cycles_per_call"]):>12.4f}'
             f'{float(row["sample_cv"]):>9.3%}  {gate(row)}')
 
     if args.pair_check:
         log('')
         by_key = {(row['function'], row['K'], row['probe']):
-                  float(row['median_cycles_per_call']) for row in rows}
+                  float(row['mean_cycles_per_call']) for row in rows}
         for fn in functions:
             for k in sorted({row['K'] for row in rows}, key=int):
                 direct = by_key.get((fn, k, 'scalable_unmasked'))

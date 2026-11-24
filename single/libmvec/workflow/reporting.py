@@ -106,8 +106,8 @@ def generate(task, output_dir):
     for row in compared:
         lines.append("| " + " | ".join(markdown(v) for v in (row["pair_id"], row["case_id"], display(row["baseline"]), display(row["candidate"]), display(row["change_pct"]), row["unit"])) + " |")
     lines += ["", "## 方法、字段与限制", "",
-              "每个场景仅对 steady 窗口归一化值取中位数；first 和 warmup 留在原始数据但不参与该中位数。calls/elements 表示窗口实际接口调用/元素总数，vector_calls/vector_elements 表示实际向量调用/元素数；各单位分别使用对应分母，均已包含 timing_repeat，不重复相除。数值结论正文由结构化字段生成，claims 中自由 text 只供审阅，不直接作为已核算摘要。周期变化为 (candidate/baseline−1)×100%，负值表示降低。阈值检查用原始有理数，显示值四舍五入到三位。重复确定性窗口不构成独立统计样本。", "",
-              "pair_id 是匹配环境的 A/B 标识；case_id 是预登记场景；baseline/candidate 是基线/候选的同单位中位数；unit 是 cycle/window、cycle/call、cycle/element 或带 vector 的对应单位。LMUL 是向量寄存器分组，VLEN 是向量长度位数。pass 仅表示该行规定范围通过；not_applicable 表示契约声明不适用，需要独立审阅理由。encoding-step 与数学真值 ULP 不等同。numeric 是已核算数值，qualitative 为定性结论，hypothesis 为待验证假说。", "",
+              "每个场景仅对 steady 窗口归一化值取平均值；first 和 warmup 留在原始数据但不参与该平均值。calls/elements 表示窗口实际接口调用/元素总数，vector_calls/vector_elements 表示实际向量调用/元素数；各单位分别使用对应分母，均已包含 timing_repeat，不重复相除。数值结论正文由结构化字段生成，claims 中自由 text 只供审阅，不直接作为已核算摘要。周期变化为 (candidate/baseline−1)×100%，负值表示降低。阈值检查用原始有理数，显示值四舍五入到三位。重复确定性窗口不构成独立统计样本。", "",
+              "pair_id 是匹配环境的 A/B 标识；case_id 是预登记场景；baseline/candidate 是基线/候选的同单位平均值；unit 是 cycle/window、cycle/call、cycle/element 或带 vector 的对应单位。LMUL 是向量寄存器分组，VLEN 是向量长度位数。pass 仅表示该行规定范围通过；not_applicable 表示契约声明不适用，需要独立审阅理由。encoding-step 与数学真值 ULP 不等同。numeric 是已核算数值，qualitative 为定性结论，hypothesis 为待验证假说。", "",
               "图表和数值一致性不证明算法全域误差、真实动态调用链或微架构因果；代码、环境和原始证据须由相应门禁审阅。脚本不生成加权总体收益。", "", "## 永久证据", ""]
     import os
     for name in evidence.FORMATS:

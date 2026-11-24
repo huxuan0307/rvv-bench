@@ -18,7 +18,7 @@ python3 single/libmvec/analysis_newmath/cycles_summary.py \
 function,n,k,mode,scalar_strict,scalar_fast,veclibm,opt_nofrm,libm_vec_nx,libm_vec_array
 ```
 
-每行是同 function/N/K/mode 的 steady7 原始周期中位数，不除 N/K、不扣 control。scalar_strict、scalar_fast 各取 new/main-nx 同 function/N/K 的相应标量基线；不取旧库或 array 标量。family/profile 映射：
+每行是同 function/N/K/mode 的 steady7 原始周期**平均值**，不除 N/K、不扣 control。scalar_strict、scalar_fast 各取 new/main-nx 同 function/N/K 的相应标量基线；不取旧库或 array 标量。family/profile 映射：
 
 | 原始 family | 原始 profile | 输出列 |
 | --- | --- | --- |
