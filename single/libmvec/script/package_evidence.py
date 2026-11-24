@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import io
 import os
@@ -115,6 +116,23 @@ def validate(kind: str, src: str, fields: dict) -> list:
     return reasons, detail
 
 
+def _convert_to_tsv(src: str, dst: str) -> None:
+    """把 CSV/TSV 统一写成制表符分隔的 .tsv。
+
+    只改后缀不转换分隔符会让下游按 tab 解析时读到一行整串（G5 门禁会判失败）。
+    保留原始内容行序与字段值，只替换分隔符；非 CSV/TSV 原样复制。
+    """
+    ext = os.path.splitext(src)[1].lower()
+    if ext not in (".csv", ".tsv"):
+        shutil.copyfile(src, dst)
+        return
+    with io.open(src, "r", encoding="utf-8", newline="") as fp:
+        rows = list(csv.reader(fp, delimiter="\t" if ext == ".tsv" else ","))
+    with io.open(dst, "w", encoding="utf-8", newline="") as fp:
+        w = csv.writer(fp, delimiter="\t", lineterminator="\n")
+        w.writerows(rows)
+
+
 def package(kind: str, src: str, dst: str, identity: str, command: str,
             fields: dict, extra_files: list | None = None, force: bool = False) -> dict:
     """执行打包；返回 stats。前置校验通过后调用。"""
@@ -129,7 +147,7 @@ def package(kind: str, src: str, dst: str, identity: str, command: str,
         if hit is None:
             continue
         out_name = os.path.splitext(hit)[0] + ".tsv"
-        shutil.copyfile(os.path.join(src, hit), os.path.join(dst, out_name))
+        _convert_to_tsv(os.path.join(src, hit), os.path.join(dst, out_name))
         copied.append(out_name)
     for name in (extra_files or []):
         sp = os.path.join(src, name)
