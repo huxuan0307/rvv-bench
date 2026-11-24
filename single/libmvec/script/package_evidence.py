@@ -11,9 +11,9 @@
   package_evidence.py --kind perf --src runs/xxx --dst evidence/perf/m1-vla-nomask/glibc@SDK@...
                       --identity SDK@emuSHA@ref@DRAM@vlen128 \
                       --identity-field SDK=... --identity-field EMU_SHA=... ... \
-                      --command "<实际命令>" \
-                      --measure-started-at 2026-11-25T00:00:00+08:00 \
-                      --measure-finished-at 2026-11-25T00:30:00+08:00
+                      --identity-field measure_started_at=2026-11-25T00:00:00+08:00 \
+                      --identity-field measure_finished_at=2026-11-25T00:30:00+08:00 \
+                      --command "<实际命令>"
   package_evidence.py --kind accuracy ...
   package_evidence.py --selftest
 
@@ -27,14 +27,17 @@ import argparse
 import hashlib
 import io
 import os
+import re
 import shutil
 import sys
 import tempfile
 
 # 每类证据的必需文件（顺序即写入顺序）
+# 输入候选名（按顺序取第一个存在的）；真实工具产出是 summary.csv，
+# 统一转存为 summary.tsv（仓库新口径）。
 REQUIRED = {
-    "perf": ("run.tsv", "summary.tsv"),
-    "accuracy": ("summary.tsv",),
+    "perf": (("run.tsv", "run.csv"), ("summary.tsv", "summary.csv")),
+    "accuracy": (("summary.tsv", "summary.csv"),),
 }
 # identity.txt 固定 8 行（顺序固定）
 IDENTITY_KEYS = ("SDK", "EMU_SHA", "REF", "DRAM", "VLEN", "ELF_SHA256",
@@ -81,19 +84,27 @@ def validate(kind: str, src: str, fields: dict) -> list:
         return [("BAD_KIND", kind)], ["kind 只能是 perf / accuracy"]
     if not os.path.isdir(src):
         return [("IO_ERROR", src)], ["--src 不存在或不是目录：%s" % src]
-    for name in REQUIRED[kind]:
-        if not os.path.isfile(os.path.join(src, name)):
-            reasons.append(("MISSING_INPUT", name))
-            detail.append("%s 缺少必需文件：%s" % (kind, name))
+    for group in REQUIRED[kind]:
+        hit = next((n for n in group if os.path.isfile(os.path.join(src, n))), None)
+        if hit is None:
+            reasons.append(("MISSING_INPUT", "/".join(group)))
+            detail.append("%s 缺少必需文件：%s" % (kind, "/".join(group)))
     # 身份字段：8 项必须齐；EMU_SHA 必须 40 位十六进制
     for key in IDENTITY_KEYS:
         if not fields.get(key, "").strip():
             reasons.append(("MISSING_IDENTITY_FIELD", key))
             detail.append("身份字段缺失：%s" % key)
     emu = fields.get("EMU_SHA", "").strip()
-    if emu and not (len(emu) == 40 and all(c in "0123456789abcdefABCDEF" for c in emu)):
+    if emu and not (len(emu) in (40, 64) and all(c in "0123456789abcdefABCDEF" for c in emu)):
         reasons.append(("BAD_EMU_SHA", emu[:16]))
-        detail.append("EMU_SHA 必须是 40 位十六进制全串：%r" % emu)
+        detail.append("EMU_SHA 必须是 40 位(SHA-1) 或 64 位(SHA-256) 十六进制全串：%r" % emu)
+    elf = fields.get("ELF_SHA256", "").strip()
+    if elf and not (len(elf) == 64 and all(c in "0123456789abcdefABCDEF" for c in elf)):
+        reasons.append(("BAD_ELF_SHA256", elf[:16]))
+        detail.append("ELF_SHA256 必须是 64 位十六进制：%r" % elf)
+    if fields.get("VLEN", "").strip() and not re.fullmatch(r"vlen\d+", fields["VLEN"].strip().lower()):
+        reasons.append(("BAD_VLEN", fields["VLEN"]))
+        detail.append("VLEN 须形如 vlen128：%r" % fields["VLEN"])
     if "vlen" not in fields.get("VLEN", "").lower():
         reasons.append(("BAD_VLEN", fields.get("VLEN", "")))
         detail.append("VLEN 字段须含 vlen（如 vlen128）：%r" % fields.get("VLEN", ""))
@@ -105,15 +116,21 @@ def validate(kind: str, src: str, fields: dict) -> list:
 
 
 def package(kind: str, src: str, dst: str, identity: str, command: str,
-            fields: dict, extra_files: list | None = None) -> dict:
+            fields: dict, extra_files: list | None = None, force: bool = False) -> dict:
     """执行打包；返回 stats。前置校验通过后调用。"""
+    if os.path.isdir(dst) and os.listdir(dst) and not force:
+        raise SystemExit("REASON: DST_NOT_EMPTY %s（加 --force 复用会混入上一次证据）" % dst)
     os.makedirs(dst, exist_ok=True)
 
     # 1) 复制必需文件 + 额外文件
     copied = []
-    for name in REQUIRED[kind]:
-        shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
-        copied.append(name)
+    for group in REQUIRED[kind]:
+        hit = next((n for n in group if os.path.isfile(os.path.join(src, n))), None)
+        if hit is None:
+            continue
+        out_name = os.path.splitext(hit)[0] + ".tsv"
+        shutil.copyfile(os.path.join(src, hit), os.path.join(dst, out_name))
+        copied.append(out_name)
     for name in (extra_files or []):
         sp = os.path.join(src, name)
         if os.path.isfile(sp):
@@ -266,6 +283,7 @@ def main(argv=None) -> int:
     ap.add_argument("--command", default="", help="实际复跑命令（写进 command.txt）")
     ap.add_argument("--extra", action="append", metavar="FILE",
                     help="额外随证据复制的文件（相对 --src），可重复")
+    ap.add_argument("--force", action="store_true", help="允许复用非空证据目录（会混入旧文件）")
     ap.add_argument("--verbose", action="store_true", help="输出中文详情")
     ap.add_argument("--selftest", action="store_true", help="跑内置负控")
     args = ap.parse_args(argv)
@@ -289,7 +307,7 @@ def main(argv=None) -> int:
         return 1
 
     stats = package(args.kind, args.src, args.dst, args.identity, args.command,
-                    fields, args.extra)
+                    fields, args.extra, args.force)
     log("RESULT: pass kind=%s files=%d sha256=%s"
         % (args.kind, stats["files"], stats["sha256"][:12]))
     return 0

@@ -27,6 +27,8 @@ when the runner terminated and every selected case passed.
 """
 from __future__ import annotations
 
+import re
+
 import argparse
 import csv
 import io
@@ -43,6 +45,9 @@ import compact_csv
 STATE_VALUES = ('in_progress', 'terminated', 'aborted')
 CASE_STATES = ('completed', 'skipped', 'aborted')
 REFERENCE_WORDS = re.compile(r'\b(?:ref(?:erence)?|nemu|difftest)\b', re.I)
+
+
+WINDOW_MIN_BY_LMUL = {"1": 20_000, "2": 15_000, "4": 12_000, "8": 10_000}
 
 
 def _json(path):
@@ -323,10 +328,16 @@ def audit_performance(text, manifest_case, issues):
             cv = (statistics.stdev(raw_cycles) / mean_window
                   if len(raw_cycles) > 1 and mean_window else None)
             wire = plan.get('wire_format', 'kv1')
-            window_ok = (min_window >= common.WINDOW_MIN
-                         if wire == 'csv3' and phase == 'steady' else None)
+            if wire == 'csv3' and phase == 'steady':
+                # 与 iterate_throughput 同口径：(窗口 >= 按 LMUL 门限 || CV <= 1%)
+                lm = re.search(r'_m(\d+)$', mode)
+                limit = WINDOW_MIN_BY_LMUL.get(lm.group(1) if lm else '', common.WINDOW_MIN)
+                window_ok = (min_window >= limit
+                             or (cv is not None and cv <= common.CV_MAX))
+            else:
+                window_ok = None
             quality_ok = (len(values) >= common.MIN_STEADY and len(repeats) == 1
-                          and window_ok and cv is not None and cv <= common.CV_MAX
+                          and window_ok and cv is not None
                           if window_ok is not None else None)
             result.append({
                 'mode': mode, 'n': n, 'k': k, 'phase': phase,

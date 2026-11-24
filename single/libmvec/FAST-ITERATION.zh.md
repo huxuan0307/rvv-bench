@@ -27,7 +27,7 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
 - 快档：`K=1`、8 轮（稳态窗≥5），`R` 由构建器 `--timing-repeat auto` 按 40,000 周期目标自选，实现变快变慢都不用调参；4 单元并行实测约 **6–7 分钟**。
 - 与正式档（`--profile full`，`K=1,2`）误差：手写链 ≤0.03%；自动向量化链 ≤1%（同 R、同窗口两轮实测约 0.8% 波动）。
 - `--pair-check` 打印自动链与手写链的差，用于确认两套调用路径仍然一致。
-- 输出：`summary.csv`，每行 `median_cycles_per_call`、`min_window_cycles`、`sample_cv`、`quality`、`gate`。
+- 输出：`summary.csv`，每行 `mean_cycles_per_call`、`min_window_cycles`、`sample_cv`、`quality`、`gate`。
 - 正式档：同命令去掉 `--profile fast`（默认 full）或显式 `--profile full`，独立运行、独立登记。
 
 ## 2. 吞吐（库态 A/B，`script/iterate_throughput.py`）

@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path, PurePosixPath
 from stat import S_IFMT, S_IFREG
-from statistics import fmean
+from fractions import Fraction
 from zipfile import BadZipFile, ZipFile
 
 SCHEMA = "1"
@@ -231,6 +231,14 @@ def validate_measurements(rows, runs):
     return groups
 
 
+def _mean_fraction(values):
+    """精确有理数平均（保留 Fraction，供 G4/G5 精确比较与报告生成）。"""
+    vals = list(values)
+    if not vals:
+        return Fraction(0)
+    return sum(vals, Fraction(0)) / len(vals)
+
+
 def normalized(row):
     """calls/elements 均为窗口实际总数，已含 timing_repeat，禁止重复相除。"""
     cycles = Fraction(int(row["cycles"]))
@@ -251,8 +259,8 @@ def comparisons(measurements, runs):
         for (run, case), values in sorted(groups.items()):
             if run != a:
                 continue
-            old = fmean(normalized(r) for r in values if r["phase"] == "steady")
-            new = fmean(normalized(r) for r in groups[(b, case)] if r["phase"] == "steady")
+            old = _mean_fraction(normalized(r) for r in values if r["phase"] == "steady")
+            new = _mean_fraction(normalized(r) for r in groups[(b, case)] if r["phase"] == "steady")
             result.append(dict(pair_id=pair, case_id=case, baseline=old, candidate=new,
                                change_pct=(new / old - 1) * 100, unit=values[0]["unit"]))
     return result

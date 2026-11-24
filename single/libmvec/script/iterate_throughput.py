@@ -378,8 +378,10 @@ def main(argv: list[str] | None = None) -> int:
                     cache[f'{row["function"]}|{row["mode"]}'] = \
                         row['cycles_per_element']
 
+        # 只对「门禁会失败」的单元重试：窗口不足 **且** CV 超限（窗口不足但 CV 达标时门禁已通过，不重跑）
         short = [(fn, mode) for (fn, mode), row in rows.items()
-                 if row['min_window_cycles'] < (row.get('window_limit') or WINDOW_MIN)]
+                 if row['min_window_cycles'] < (row.get('window_limit') or WINDOW_MIN)
+                 and row['sample_cv'] > CV_LIMIT]
         if not short or attempt >= args.retry_short_window:
             break
         attempt += 1

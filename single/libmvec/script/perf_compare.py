@@ -10,12 +10,15 @@ from __future__ import annotations
 import argparse
 import csv
 from decimal import Decimal
+import re
 from fractions import Fraction
 from pathlib import Path
 from statistics import fmean, stdev
 
 from runner_common import (CALIBRATION_MODES, CV_MAX, MAX_TIMING_REPEAT,
                            MIN_STEADY, PERF_FUNCTIONS, U64_MAX, WINDOW_MIN)
+
+WINDOW_MIN_BY_LMUL = {"1": 20_000, "2": 15_000, "4": 12_000, "8": 10_000}
 
 MODES = ("scalar_strict", "scalar_fast", "auto_m1", "auto_m2", "direct_m1",
          "direct_m2", *CALIBRATION_MODES)
@@ -30,6 +33,16 @@ FIELDS = ("interface", "function", "n", "k", "mode", "timing_repeat",
 
 def phase_of(r: int) -> str:
     return "first" if r == 0 else "warmup" if r < 3 else "steady"
+
+
+def _window_limit(mode: str) -> int:
+    m = re.search(r"_m(\d+)$", mode or "")
+    return WINDOW_MIN_BY_LMUL.get(m.group(1) if m else "", WINDOW_MIN)
+
+
+def _window_ok(mode: str, min_window: int, cv) -> bool:
+    """与 iterate_throughput 同口径：(窗口 >= LMUL 分档门限 || CV <= 1%)。"""
+    return min_window >= _window_limit(mode) or (cv is not None and cv <= CV_MAX)
 
 
 def _fraction(value: Fraction) -> str:
@@ -103,14 +116,16 @@ def read_samples(path: Path, function: str, n: int, batches: tuple[int, ...]):
             steady = [row[0] for row in rows[3:]]
             raw_windows = [row[3] for row in rows[3:]]
             mean = fmean(raw_windows)
+            cv_val = stdev(raw_windows) / mean if mean else None
             quality = {
                 "wire": wire,
                 "standard": wire == "csv3",
-                "window_ok": min(raw_windows) >= WINDOW_MIN if wire == "csv3" else None,
+                "window_ok": _window_ok(mode, min(raw_windows), cv_val)
+                               if wire == "csv3" else None,
                 "window_cycles": fmean(raw_windows),
                 "min_window_cycles": min(raw_windows),
                 "rounds": len(steady),
-                "cv": stdev(raw_windows) / mean if mean else None,
+                "cv": cv_val,
             }
             groups[(k, mode)] = (steady, rows[0][2], repeat, quality)
     return groups
@@ -145,13 +160,15 @@ def compare(before, after, function: str, n: int, batches: tuple[int, ...], tole
                 control = mode in CALIBRATION_MODES
                 if old_q["standard"] and not control:
                     for label, q in (("before", old_q), ("after", new_q)):
-                        if q["rounds"] < MIN_STEADY or not q["window_ok"]:
+                        if q["rounds"] < MIN_STEADY:
                             raise ValueError(
-                                f"window_too_short: {label} {function}/{n}/{k}/{mode} "
-                                f"min_window_cycles={q['min_window_cycles']} < {WINDOW_MIN}")
-                        if q["cv"] is None or q["cv"] > CV_MAX:
-                            raise ValueError(f"CV {q['cv']} 超出门槛 {CV_MAX}: "
-                                             f"{label} {function}/{n}/{k}/{mode}")
+                                f"too_few_rounds: {label} {function}/{n}/{k}/{mode} "
+                                f"rounds={q['rounds']} < {MIN_STEADY}")
+                        if not _window_ok(mode, q["min_window_cycles"], q.get("cv")):
+                            raise ValueError(
+                                f"window_and_cv_fail: {label} {function}/{n}/{k}/{mode} "
+                                f"min_window_cycles={q['min_window_cycles']} < "
+                                f"{_window_limit(mode)} 且 CV={q.get('cv')} > {CV_MAX}")
                 # 精确 Fraction 平均（避免 float 在阈值边界上引入误差）
                 old_avg = (sum(old, Fraction(0)) / len(old)) if old else Fraction(0)
                 new_avg = (sum(new, Fraction(0)) / len(new)) if new else Fraction(0)

@@ -77,6 +77,9 @@ def parse_log(path):
     return windows, headers, checks, ends, chains
 
 
+from statistics import fmean
+
+
 def median(values):
     ordered = sorted(values)
     n = len(ordered)

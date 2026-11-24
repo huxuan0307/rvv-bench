@@ -152,7 +152,7 @@ python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
   逐模式推算（默认目标 30,000 原始周期，预期值取自已验收实测表），所以标量镜像用 R=3–26、
   向量镜像用 R=4–14，所有镜像的稳态窗都落在 30k 量级；`--profile full` 是 `R=32` 的正式档。
 - 统计口径与正式解析一致：十轮中前 3 轮预热、后 7 轮 steady，`cycles_per_element` =
-  steady S 轮平均窗口周期 ÷ S ÷ R ÷ (N·K)；控制列（`rdcycle`/`empty`/`copy`）不作为吞吐。
+  steady S 轮平均窗口周期 ÷ R ÷ (N·K)；控制列（`rdcycle`/`empty`/`copy`）不作为吞吐。
 - 门限：root 7 个 steady 窗口、每个 ≥20,000 原始周期、CV ≤1%、运行与测量状态均为 passed；
   任一不满足则非零退出，并在 `summary.csv` 的 `gate` 列写明原因。
 - `--pair-check` 打印自动向量化相对直接调用的差（`auto_mN` vs `direct_mN`），用于确认两套调用路径仍一致。

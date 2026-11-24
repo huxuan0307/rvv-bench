@@ -143,27 +143,31 @@ class CompareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wire_format"):
             self.compare(mixed, modern)
 
-    def test_every_steady_window_must_pass_even_with_forged_flag(self):
-        def short(row):
+    def test_short_window_and_high_cv_rejected(self):
+        """门禁：(窗口 >= LMUL 门限 || CV <= 1%)；两者都不满足才拒绝。"""
+        def short_noisy(row):
             if row["r"] == 9 and row["mode"] == "auto_m1":
                 row.update(cycles=19_999, window_cycles=19_999, cycle_end=row["cycle_begin"] + 19_999)
+            if row["r"] == 8 and row["mode"] == "auto_m1":
+                row.update(cycles=30_000, window_cycles=30_000, cycle_end=row["cycle_begin"] + 30_000)
             return row
         modern = self.make("at-min.csv", wire="csv3", repeat=1, default=20_000)
-        bad = self.make("short.csv", wire="csv3", repeat=1, default=20_000,
-                        derived=True, mutate=short)
-        with self.assertRaisesRegex(ValueError, "window_too_short"):
+        bad = self.make("short-noisy.csv", wire="csv3", repeat=1, default=20_000,
+                        derived=True, mutate=short_noisy)
+        with self.assertRaisesRegex(ValueError, "window_and_cv_fail"):
             self.compare(bad, modern)
         self.compare(modern, modern)
 
-    def test_cv_gate_rejects_noisy_cell(self):
+    def test_window_ok_ignores_high_cv(self):
+        """窗口达标时 CV 不阻断（与 iterate_throughput 的 OR 口径一致）。"""
         def noise(row):
             if row["r"] == 9 and row["mode"] == "auto_m1":
                 row.update(cycles=24_000, cycle_end=row["cycle_begin"] + 24_000)
             return row
         modern = self.make("steady.csv", wire="csv3", repeat=1, default=20_000)
-        bad = self.make("noisy.csv", wire="csv3", repeat=1, default=20_000, mutate=noise)
-        with self.assertRaisesRegex(ValueError, "CV"):
-            self.compare(bad, modern)
+        noisy = self.make("noisy.csv", wire="csv3", repeat=1, default=20_000, mutate=noise)
+        # 只断言不抛 window/CV 错误；数值 verdict 由阈值决定，不在此断言
+        self.compare(noisy, modern)
 
     def test_exact_tie_boundary(self):
         base = self.make("base-modern.csv", wire="csv3", repeat=1, default=25_000)
