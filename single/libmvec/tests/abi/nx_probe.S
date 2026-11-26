@@ -65,4 +65,6 @@ NX_PROBE nx_probe_f64m1,64,1,9
 NX_PROBE nx_probe_f64m2,64,2,10
 NX_PROBE nx_probe_f32m1,32,1,9
 NX_PROBE nx_probe_f32m2,32,2,10
+NX_PROBE nx_probe_f32m4,32,4,12
+NX_PROBE nx_probe_f32m8,32,8,16
 .section .note.GNU-stack,"",@progbits

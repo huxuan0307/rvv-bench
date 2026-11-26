@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+"""Host-only tests: the opt-in f32 VLA single-cell accuracy chain (cosf).
+
+两侧都覆盖：采集侧（rounding_accuracy.py）的注册、单 LMUL 选格与坏语料拒绝；
+判定侧（mpfr_accuracy.py）的语料身份钉死、COMPLETE 台账一致性、双阈值同源判定
+与四件套证据落盘。不需要仿真器或工具链。
+"""
+import array
+import csv
+from fractions import Fraction
+import gzip
+import hashlib
+import importlib.util
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+from unittest.mock import patch as _module_patch
+
+
+def _load_script(name, relative):
+    path = Path(__file__).resolve().parents[2] / 'script' / relative
+    spec = importlib.util.spec_from_file_location('_libmvec_cell_' + name, path)
+    module = importlib.util.module_from_spec(spec)
+    with _module_patch.dict(sys.modules, {spec.name: module}):
+        spec.loader.exec_module(module)
+    return module
+
+
+r = _load_script('rounding_accuracy', 'accuracy/rounding_accuracy.py')
+m = _load_script('mpfr_accuracy', 'accuracy/mpfr_accuracy.py')
+
+HEADER = 'cosf-accuracy-corpus.h'
+SANITY_XS = (0x3F000000, 0x3F800000, 0x40490FDB, 0x7F800000)
+
+
+def corpus_header(xs, refs=None, count=None):
+    refs = list(refs if refs is not None else xs)
+    declared = len(xs) if count is None else count
+
+    def array(name, values):
+        body = ''.join('0x%08xU,' % value for value in values)
+        return 'static const uint32_t %s[COSF_ACCURACY_COUNT]={%s};' % (name, body)
+
+    return ('#ifndef COSF_ACCURACY_CORPUS_H\n#define COSF_ACCURACY_CORPUS_H\n'
+            '#include <stdint.h>\n#define COSF_ACCURACY_COUNT %du\n%s\n%s\n#endif\n'
+            % (declared, array('input_bits', xs), array('reference_bits', refs)))
+
+
+def semantics_header(pairs):
+    body = ''.join('{0x%08xU,0x%08xU},' % (x, z) for x, z in pairs)
+    return ('#include <stdint.h>\n'
+            'static const uint32_t cosf_semantic[][2]={\n %s\n};\n' % body)
+
+
+def write_corpus(directory, xs, refs=None, pairs=None, manifest=None):
+    """Write a synthetic frozen corpus triple and return its header SHA256."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    text = corpus_header(xs, refs)
+    (directory / HEADER).write_text(text, encoding='ascii')
+    (directory / r.CELL_SEMANTICS).write_text(
+        semantics_header(pairs if pairs is not None else [(0x3F800000, 0)]), encoding='utf-8')
+    rows = manifest
+    if rows is None:
+        resolved = list(refs if refs is not None else xs)
+        rows = [dict(index=i, x_bits='%08x' % x, reference_bits='%08x' % resolved[i],
+                     segment='synthetic', expected_kind=m.ieee_kind(x, m.B32),
+                     active='0' if m.ieee_kind(x, m.B32) in ('nan', 'inf') else '1',
+                     source='synthetic[%d]' % i) for i, x in enumerate(xs)]
+    with (directory / m.CELL_MANIFEST).open('w', newline='', encoding='utf-8') as stream:
+        writer = csv.DictWriter(stream, lineterminator='\n',
+                                fieldnames=m.CELL_MANIFEST_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return hashlib.sha256(text.encode('ascii')).hexdigest()
+
+
+class RegistrationTests(unittest.TestCase):
+    def test_cosf_is_opt_in_only(self):
+        self.assertNotIn('cosf', r.FUNCTIONS)
+        self.assertNotIn('cosf', m.FUNCTIONS)
+        self.assertIn('cosf', r.ALL_FUNCTIONS)
+        self.assertIn('cosf', m.ALL_FUNCTIONS)
+        self.assertEqual(r.CELL_FUNCTIONS, ('cosf',))
+        self.assertEqual(r.array_names('cosf'), ('input_bits', None, 'reference_bits'))
+
+    def test_frozen_identity_is_pinned(self):
+        self.assertEqual(r.FIXTURES['cosf'][:2], (HEADER, 8192))
+        digest = r.FIXTURES['cosf'][3]
+        self.assertRegex(digest, r'^[0-9a-f]{64}$')
+        self.assertNotEqual(digest, '0' * 64)
+        self.assertEqual(m.CELL_CORPUS['cosf'][:2], (HEADER, 8192))
+        self.assertRegex(m.CELL_CORPUS['cosf'][2], r'^[0-9a-f]{64}$')
+        self.assertEqual(r.FIXTURES['cosf'][3], m.CELL_CORPUS['cosf'][2])
+
+    def test_truth_symbol_mapping_is_cos(self):
+        self.assertEqual(m.TRUTH_SYMBOL['cosf'], 'cos')
+        self.assertNotIn('cosf', m.BINARY)
+        self.assertEqual(m.CELL_THRESHOLDS, (Fraction(1), Fraction(7, 2)))
+        self.assertEqual(m.CELL_THRESHOLD_NAMES, ('1.0', '3.5'))
+        self.assertEqual(m.CELL_SEMANTIC_MIXED, r.CELL_SEMANTIC_MIXED)
+        self.assertEqual(m.CELL_SEMANTIC_IVS, r.CELL_SEMANTIC_IVS)
+
+    def test_mpfr_binding_uses_cos_for_cosf(self):
+        try:
+            mpfr = m.MPFR()
+        except (OSError, RuntimeError) as exc:
+            raise unittest.SkipTest('host MPFR unavailable: %s' % exc)
+        self.assertIn('cosf', mpfr.ops)
+        self.assertIn('cos', mpfr.ops)
+        x = 0x3F000000
+        self.assertEqual(mpfr.bounds('cosf', x, None, m.B32, 256),
+                         mpfr.bounds('cos', x, None, m.B32, 256))
+
+
+class CollectorCellTests(unittest.TestCase):
+    def test_parse_lmuls_and_mask(self):
+        self.assertEqual(r.parse_lmuls('1'), (1,))
+        self.assertEqual(r.parse_lmuls(' 4 '), (4,))
+        self.assertEqual(r.parse_lmuls('1,2,4,8'), (1, 2, 4, 8))
+        self.assertEqual(r.parse_lmuls('8,4'), (8, 4))
+        for bad in ('', '3', '0', '1,1', '1,,2', 'm4', '16', '-1'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                r.parse_lmuls(bad)
+        self.assertEqual(r.lmuls_mask((1,)), 1)
+        self.assertEqual(r.lmuls_mask((2,)), 2)
+        self.assertEqual(r.lmuls_mask((4,)), 4)
+        self.assertEqual(r.lmuls_mask((8,)), 8)
+        self.assertEqual(r.lmuls_mask((4, 8)), 12)
+        self.assertEqual(r.lmuls_mask((1, 2, 4, 8)), 15)
+        # The mask is exactly the LMUL_BITS value the driver consumes.
+        self.assertEqual(r.cell_case_lines(Path('x'), [(0, 0)], (4, 8), 64)[7],
+                         '#define LMUL_BITS 12u')
+
+    def test_case_header_selects_single_lmul(self):
+        pairs = [(0x3F800000, 0)] * 14
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            sha = write_corpus(directory, SANITY_XS, pairs=pairs)
+            with mock.patch.dict(r.FIXTURES, {'cosf': (HEADER, len(SANITY_XS), 0, sha)}):
+                for lmuls, mask in (((1,), 1), ((4,), 4), ((8,), 8), ((2, 4, 8), 14)):
+                    with self.subTest(lmuls=lmuls):
+                        dest = directory / ('case-%d.h' % mask)
+                        r.case_header(dest, directory, 'cosf', 3, nx_only=True, lmuls=lmuls)
+                        text = dest.read_text(encoding='utf-8')
+                        self.assertIn('#define LMUL_BITS %du' % mask, text)
+                        self.assertIn('#define SAMPLE_COUNT 3', text)
+                        self.assertIn('#define NX_ONLY 1', text)
+                        self.assertIn('#define CANONICAL_VL 1', text)
+                        self.assertIn('#define ORACLE_COUNT COSF_ACCURACY_COUNT', text)
+                        self.assertIn('#define SEMANTIC_MIXED 1', text)
+                        self.assertIn('#define SEMANTIC_IVS 4', text)
+                        self.assertIn('_ZGV8Nxv_cosf', text)
+                        self.assertIn(str(directory / HEADER), text)
+                        self.assertEqual(text.count('{0x3f800000U,0x0U}'), 14)
+
+    def test_semantics_prefers_frozen_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            pairs = [(0x3F800000, 0), (0x7F800001, 0)]
+            write_corpus(directory, SANITY_XS, pairs=pairs)
+            chosen = r.semantic_source(directory, 'cosf')
+            self.assertEqual(chosen, directory / r.CELL_SEMANTICS)
+            path, parsed = r.semantics('cosf', chosen)
+            self.assertEqual(parsed, pairs)
+            with self.assertRaises(ValueError):
+                r.semantics('cosf', directory / 'absent-semantics.h')
+
+    def test_bad_corpus_fixture_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            sha = write_corpus(directory, SANITY_XS)
+            with mock.patch.dict(r.FIXTURES, {'cosf': (HEADER, len(SANITY_XS), 0, sha)}):
+                self.assertEqual(list(r.oracle(directory, 'cosf')[0]), list(SANITY_XS))
+                with mock.patch.dict(r.FIXTURES, {'cosf': (HEADER, len(SANITY_XS), 0, 'a' * 64)}):
+                    with self.assertRaises(ValueError):
+                        r.oracle(directory, 'cosf')
+                (directory / HEADER).write_text(corpus_header(SANITY_XS[:2]), encoding='ascii')
+                with mock.patch.dict(r.FIXTURES, {'cosf': (HEADER, len(SANITY_XS), 0, sha)}):
+                    with self.assertRaises(ValueError):
+                        r.oracle(directory, 'cosf')
+
+
+class CollectorAnalysisTests(unittest.TestCase):
+    """The collector binds the sampled corpus to one LMUL and reports coverage."""
+
+    def lines(self, samples, lmul, damage=None):
+        corpus = (array.array('I', SANITY_XS[:3]), None, array.array('I', SANITY_XS[:3]))
+        observed = (corpus[0][:samples], None, corpus[2][:samples])
+        sem = [(0, 0)] * 14
+        lines = ['RA_TLS cosf 4096 4096 4096 1 4 4',
+                 'RA_CONFIG cosf 16 %d 14 0' % samples]
+        count = lanes = 0
+        for kind, gid, n, emit, incoming, xs in r.expected_groups(
+                'cosf', 0, lmul, 16, observed, sem,
+                oracle_count=3, semantic_mixed=r.CELL_SEMANTIC_MIXED,
+                semantic_ivs=r.CELL_SEMANTIC_IVS):
+            payload = ''.join('%08x%08x' % (x, x) for x, _z in xs)
+            lines.append('RA_GROUP 0 %d 0 0 %s %d %d %d %d %d 0 0 %s'
+                         % (lmul, kind, gid, n, emit, incoming, 0, payload))
+            count += 1
+            lanes += emit if kind == 'C' else 0
+        if damage == 'lane':
+            lines.pop(2)
+            count -= 1
+        lines.append('RA_COMPLETE cosf %d %d 0' % (count, lanes))
+        return lines, corpus, sem
+
+    def analyze(self, lines, corpus, sem, lmuls, samples):
+        with tempfile.TemporaryDirectory() as temp:
+            uart = Path(temp) / 'uart'
+            uart.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            stream = io.StringIO(newline='')
+            coverage = []
+            with mock.patch.object(r, 'oracle', return_value=corpus), \
+                    mock.patch.object(r, 'semantics', return_value=(Path('fake'), sem)), \
+                    mock.patch.dict(r.FIXTURES, {'cosf': ('x', 3, 0, 'fake')}):
+                return r.analyze_function(
+                    'cosf', uart, Path(temp), csv.writer(stream),
+                    csv.DictWriter(io.StringIO(), fieldnames=r.GROUP_FIELDS), [],
+                    [], 4, samples=samples, nx_only=True,
+                    coverage_rows=coverage, lmuls=lmuls), coverage, stream.getvalue()
+
+    def test_single_lmul_binds_lanes_and_coverage(self):
+        lines, corpus, sem = self.lines(3, 8)
+        (vlenb, ncases, nvalues), coverage, written = self.analyze(
+            lines, corpus, sem, (8,), 3)
+        self.assertEqual(vlenb, 16)
+        self.assertEqual(ncases, len(lines) - 3)
+        # Every sampled point is emitted exactly once, however wide the cell is.
+        self.assertEqual(nvalues, 3)
+        self.assertEqual(ncases, 1 + 14 * r.CELL_SEMANTIC_IVS)
+        self.assertEqual(len(coverage), 3)
+        self.assertEqual({row['lmul'] for row in coverage}, {'8'})
+        self.assertEqual({row['interface'] for row in coverage}, {'Nx'})
+        self.assertEqual({row['status'] for row in coverage}, {'complete'})
+        rows = list(csv.reader(io.StringIO(written)))
+        self.assertEqual({(row[1], row[2]) for row in rows}, {('Nx', '8')})
+        self.assertEqual(len(r.CELL_COVERAGE_FIELDS), 10)
+
+    def test_missing_lane_is_rejected(self):
+        lines, corpus, sem = self.lines(3, 4, damage='lane')
+        with self.assertRaises(ValueError):
+            self.analyze(lines, corpus, sem, (4,), 3)
+
+    def test_lmul_scope_must_be_collected_not_assumed(self):
+        lines, corpus, sem = self.lines(3, 4)
+        # The plan only allows the cell LMULs the run actually recorded; asking
+        # the analyzer for m8 on an m4 capture must not pass silently.
+        with self.assertRaises(ValueError):
+            self.analyze(lines, corpus, sem, (8,), 3)
+
+
+class JudgeCorpusTests(unittest.TestCase):
+    def test_corpus_pin_detects_tamper_and_truncation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            sha = write_corpus(directory, SANITY_XS)
+            with mock.patch.dict(m.CELL_CORPUS, {'cosf': (HEADER, len(SANITY_XS), sha)}):
+                loaded = m.load_cell_corpus(directory, 'cosf')
+                self.assertEqual(list(loaded['x']), list(SANITY_XS))
+                self.assertEqual(loaded['count'], len(SANITY_XS))
+                self.assertEqual(loaded['active'], [True, True, True, False])
+                self.assertEqual(loaded['kind'][3], 'inf')
+                (directory / HEADER).write_text(corpus_header(SANITY_XS[:2]), encoding='ascii')
+                with self.assertRaises(ValueError):
+                    m.load_cell_corpus(directory, 'cosf')
+            with mock.patch.dict(m.CELL_CORPUS, {'cosf': (HEADER, len(SANITY_XS), 'b' * 64)}):
+                with self.assertRaises(ValueError):
+                    m.load_cell_corpus(directory, 'cosf')
+
+    def test_manifest_must_match_header(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            sha = write_corpus(directory, SANITY_XS)
+            with mock.patch.dict(m.CELL_CORPUS, {'cosf': (HEADER, len(SANITY_XS), sha)}):
+                rows = [dict(index=i, x_bits='%08x' % x, reference_bits='%08x' % x,
+                             segment='synthetic',
+                             expected_kind=m.ieee_kind(x, m.B32),
+                             active='0' if m.ieee_kind(x, m.B32) in ('nan', 'inf') else '1',
+                             source='synthetic[%d]' % i)
+                        for i, x in enumerate(SANITY_XS)]
+                rows[1]['x_bits'] = '12345678'
+                with (directory / m.CELL_MANIFEST).open('w', newline='', encoding='utf-8') as stream:
+                    writer = csv.DictWriter(stream, lineterminator='\n',
+                                            fieldnames=m.CELL_MANIFEST_FIELDS)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                with self.assertRaises(ValueError):
+                    m.load_cell_corpus(directory, 'cosf')
+
+    def test_semantic_table_is_loaded_from_the_frozen_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            pairs = [(0, 0), (0x80000000, 0), (0x7F800001, 0)]
+            write_corpus(directory, SANITY_XS, pairs=pairs)
+            path, parsed = m.load_cell_semantics(directory, 'cosf')
+            self.assertEqual(parsed, pairs)
+            (directory / m.CELL_SEMANTICS).write_text('#include <stdint.h>\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.load_cell_semantics(directory, 'cosf')
+
+
+class JudgeLedgerTests(unittest.TestCase):
+    """COMPLETE.csv is the judgement input; every field must agree with the run."""
+
+    def record(self, **over):
+        values = dict(run_role='candidate', archive_sha256='a' * 64, functions='cosf',
+                      interfaces='Nx', lmuls='1,4', samples='64', max_instr='100000000',
+                      guest_instructions='1234567', exec_status='complete',
+                      observer_sha256='b' * 64, environment_sha256='c' * 64,
+                      lanes_sha256='d' * 64, groups_sha256='e' * 64,
+                      coverage_sha256='f' * 64)
+        values.update(over)
+        return values
+
+    def load(self, values, **kwargs):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'COMPLETE.csv'
+            with path.open('w', newline='', encoding='utf-8') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(('role', 'value'))
+                for role, value in values.items():
+                    writer.writerow((role, value))
+            options = dict(lane_sha='d' * 64, function='cosf', interfaces=('Nx',),
+                           lmuls=(1, 4), samples=64)
+            options.update(kwargs)
+            return m.load_cell_complete(path, **options)
+
+    def test_complete_round_trip(self):
+        self.assertEqual(self.load(self.record())['guest_instructions'], '1234567')
+
+    def test_complete_inconsistencies_are_rejected(self):
+        # A ledger that disagrees with the judged run, or claims a run that did
+        # not finish inside its instruction cap, must never reach the gate.
+        cases = (
+            ('lmuls', dict(lmuls=(1,)), lambda: self.record()),
+            ('samples', dict(samples=128), lambda: self.record()),
+            ('interfaces', dict(interfaces=('Nx', 'array')), lambda: self.record()),
+            ('function', dict(function='sinf'), lambda: self.record()),
+            ('lane_sha', dict(lane_sha='0' * 64), lambda: self.record()),
+            ('exec_status', {}, lambda: self.record(exec_status='aborted')),
+            ('guest_at_cap', {}, lambda: self.record(guest_instructions='100000000')),
+            ('max_instr', {}, lambda: self.record(max_instr='not-a-number')),
+            ('archive', {}, lambda: self.record(archive_sha256='nothex')),
+        )
+        for name, options, record in cases:
+            with self.subTest(field=name), self.assertRaises(ValueError):
+                self.load(record(), **options)
+        truncated = self.record()
+        truncated.pop('coverage_sha256')
+        with self.assertRaises(ValueError):
+            self.load(truncated)
+        with self.assertRaises(ValueError):
+            self.load(self.record(max_instr='5', guest_instructions='9'))
+
+
+class JudgeDualThresholdTests(unittest.TestCase):
+    """Both thresholds are judged from the same captured lanes."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.mpfr = m.MPFR()
+        except (OSError, RuntimeError) as exc:
+            raise unittest.SkipTest('host MPFR unavailable: %s' % exc)
+
+    def reference(self, x_bits):
+        bounds, _signs, status = self.mpfr.bounds('cosf', x_bits, None, m.B32, 256)
+        if status != 'ok':
+            raise unittest.SkipTest('MPFR could not enclose the test point: %s' % status)
+        return m.round_rne_bits((bounds[0] + bounds[1]) / 2, m.B32)
+
+    def corpus(self, xs):
+        kinds = [m.ieee_kind(x, m.B32) for x in xs]
+        return {'x': array.array('I', xs), 'reference': array.array('I', xs),
+                'segment': ['synthetic'] * len(xs), 'kind': kinds,
+                'active': [kind in ('normal', 'subnormal', 'zero') for kind in kinds],
+                'count': len(xs), 'sha256': 'f' * 64}
+
+    def lanes(self, xs, ys, lmul):
+        return {('Nx', lmul, index): (x, y) for index, (x, y) in enumerate(zip(xs, ys))}
+
+    def test_two_ulp_error_fails_one_and_passes_three_and_half(self):
+        exact = self.reference(0x3F800000)
+        two_ulp = exact + 2
+        xs = (0x3F800000, 0x7F800000)          # cos(1) and +inf
+        ys = (two_ulp, 0x7FC00000)
+        summary, per_sample = m.cell_gate(
+            self.corpus(xs), [], self.lanes(xs, ys, 1), 'cosf', ('Nx',), (1,), 2,
+            self.mpfr, (512, 1024))
+        self.assertEqual(len(summary), 1)
+        cell = summary[0]
+        self.assertEqual(cell['samples'], 2)
+        self.assertEqual(cell['active'], 1)
+        self.assertEqual(cell['inactive'], 1)
+        self.assertEqual(cell['fail_1_0'], 1)
+        self.assertEqual(cell['fail_3_5'], 0)
+        # The +inf sample passes both tiers semantically; the 2-ULP sample only
+        # clears 3.5.
+        self.assertEqual(cell['pass_3_5'], 2)
+        self.assertEqual(cell['pass_1_0'], 1)
+        self.assertEqual(cell['verdict'], 'fail')
+        # Both columns are numeric and come from the same upper bound.
+        for field in ('ulp_1_0', 'ulp_3_5'):
+            self.assertRegex(cell[field], r'^\d+\.\d{6}$')
+        self.assertEqual(cell['ulp_1_0'], cell['ulp_3_5'])
+        self.assertGreater(float(cell['ulp_1_0']), 1.0)
+        self.assertLess(float(cell['ulp_1_0']), 3.5)
+        judged = {(row['sample_id']): row for row in per_sample}
+        self.assertEqual(judged['C0']['verdict_1_0'], 'fail')
+        self.assertEqual(judged['C0']['verdict_3_5'], 'pass')
+        self.assertEqual(judged['C1']['verdict_1_0'], 'pass')
+        self.assertEqual(judged['C1']['verdict_3_5'], 'pass')
+
+    def test_exact_result_passes_both_thresholds(self):
+        xs = (0x00000000, 0x80000000, 0x3F800000)
+        ys = (0x3F800000, 0x3F800000, self.reference(0x3F800000))
+        summary, _per = m.cell_gate(self.corpus(xs), [], self.lanes(xs, ys, 8), 'cosf',
+                                    ('Nx',), (8,), 3, self.mpfr, (256, 512))
+        cell = summary[0]
+        self.assertEqual((cell['pass_1_0'], cell['fail_1_0']), (3, 0))
+        self.assertEqual((cell['pass_3_5'], cell['fail_3_5']), (3, 0))
+        self.assertEqual(cell['verdict'], 'pass')
+        self.assertEqual(cell['lmul'], '8')
+
+    def test_evidence_writes_the_gate_four_piece(self):
+        xs = (0x3F800000,)
+        ys = (self.reference(0x3F800000),)
+        summary, _per = m.cell_gate(self.corpus(xs), [], self.lanes(xs, ys, 4), 'cosf',
+                                    ('Nx',), (4,), 1, self.mpfr, (256, 512))
+        complete = {'archive_sha256': 'a' * 64, 'observer_sha256': 'b' * 64,
+                    'environment_sha256': 'c' * 64, 'guest_instructions': '9',
+                    'max_instr': '10', 'exec_status': 'complete'}
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / 'out'
+            identity = m.cell_evidence(target, summary, complete, 'd' * 64,
+                                       'libmvec-installed-gcc16.1.0-kmhv3', 'numpy-bf16',
+                                       'default', 'python3 -B script/accuracy/mpfr_accuracy.py')
+            self.assertEqual(sorted(p.name for p in target.iterdir()),
+                             ['SHA256SUMS', 'command.txt', 'identity.txt', 'summary.tsv'])
+            self.assertRegex(identity, r'^[^@]+@[0-9a-f]{64}@[^@]+@[^@]+@vlen128$')
+            with (target / 'summary.tsv').open(encoding='utf-8') as stream:
+                rows = list(csv.DictReader(stream, delimiter='\t'))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(tuple(rows[0].keys()), m.CELL_SUMMARY_FIELDS)
+            for column in ('ulp_1_0', 'ulp_3_5'):
+                float(rows[0][column])
+            sums = (target / 'SHA256SUMS').read_text(encoding='utf-8').split()
+            self.assertEqual(len(sums), 6)
+            for name in ('summary.tsv', 'identity.txt', 'command.txt'):
+                self.assertEqual(
+                    hashlib.sha256((target / name).read_bytes()).hexdigest(),
+                    sums[sums.index(name) - 1])
+            with self.assertRaises(ValueError):
+                m.cell_evidence(target, summary, complete, 'd' * 64, 's', 'r', 'd', 'c')
+
+
+if __name__ == '__main__':
+    unittest.main()

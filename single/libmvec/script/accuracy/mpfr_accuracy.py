@@ -57,7 +57,15 @@ FUNCTIONS = ("sin", "cos", "log", "logf", "exp", "expf", "pow")
 # are opt-in selections: the default --functions stays the legacy seven so
 # existing CLI behavior and oracle directories remain unchanged.
 EXTRA_FUNCTIONS = ("atan", "acos", "log10", "atan2")
-ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS
+# Opt-in f32 VLA Nx cell functions (cosf).  The default FUNCTIONS stays the
+# legacy seven and the legacy analyzer rejects these names, so registering them
+# here only enables the explicit `--cell-gate` path and the MPFR oracle table.
+CELL_FUNCTIONS = ("cosf",)
+ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
+# Registration of the true-value MPFR entry point per collected function name.
+# `cosf` is an f32 format, not a separate MPFR function: the B32 Format carries
+# the width and precision, so the oracle is plain mpfr_cos.
+TRUTH_SYMBOL = {"expf": "exp", "logf": "log", "cosf": "cos"}
 # Two-real-operand functions: z_bits is the second operand (pow base/exp,
 # atan2 y/x).
 BINARY = ("pow", "atan2")
@@ -243,7 +251,7 @@ class MPFR:
         self.version = get_version().decode("ascii")
         self.ops = {}
         for name in ALL_FUNCTIONS:
-            symbol = "exp" if name == "expf" else "log" if name == "logf" else name
+            symbol = TRUTH_SYMBOL.get(name, name)
             args = [p, p, p, integer] if name in BINARY else [p, p, integer]
             self.ops[name] = bind("mpfr_" + symbol, args, integer)
         if ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(long) != 8:
@@ -767,6 +775,580 @@ def write_reference_failure(stream, key, row, status):
         "REFERENCE_MISMATCH", function, interface, lmul, sample_id,
         status, bits(x), bits(z), bits(reference)))
 
+# ---------------------------------------------------------------------------
+# Strict sinf/f32 dual-threshold gate (--sinf-gate).  Ported from the G1a
+# Phase1 implementation frozen in task 20261119-190806-sinf-dsh-workflow;
+# only the module layout changed.  This path shares the exact IEEE/MPFR
+# primitives above and leaves the legacy bin-analysis path untouched for
+# callers that do not pass --sinf-gate.
+# ---------------------------------------------------------------------------
+# Strict sinf/f32 dual-threshold gate (G1a Phase 1).  This path deliberately
+# shares only the exact IEEE/MPFR primitives above.  The seven-function
+# historical bin-analysis path below is unchanged and remains reachable
+# without --sinf-gate.
+SINF_MANIFEST_FIELDS = ("sample_id", "function", "interface", "lmul",
+                        "x_bits", "status", "expected_kind")
+SINF_COMPLETE_KEYS = ("pilot_plan_sha256", "lanes_sha256", "coverage_sha256",
+                      "groups_sha256", "states_sha256", "identity_sha256",
+                      "observer_sha256", "environment_sha256", "run_role",
+                      "functions", "gate_status", "instr_count", "instr_cap")
+SINF_INSTR_CAP = 100_000_000
+SINF_THRESHOLDS = (Fraction(1), Fraction(7, 2))
+HEX64 = re.compile(r"[0-9a-f]{64}")
+# G2 cell collection appends mask identity to the lane ledger. The legacy
+# 9/10-column ledger (Phase1 fixtures) stays valid and is treated as the
+# Nx/1/unmasked cell.
+SINF_MASK_FIELDS = ("mask", "mask_mode", "lane_active")
+SINF_LANE_HEADERS = (FIELDS, FIELDS + ("rne_ref_ulp",),
+                     FIELDS + SINF_MASK_FIELDS,
+                     FIELDS + ("rne_ref_ulp",) + SINF_MASK_FIELDS)
+SINF_INTERFACE_TEXT = ("Nx", "array")
+SINF_LMULS = (1, 2, 4, 8)
+
+
+def parse_sinf_cell(text):
+    """Parse a judged cell: variable-m2-masked / fixed-m8-unmasked / Nx-1-unmasked."""
+    match = re.fullmatch(r"([A-Za-z]+)[-/]m?([0-9]+)[-/](unmasked|masked)", text)
+    if not match:
+        raise ValueError(f"cell must look like variable-m2-masked: {text!r}")
+    iface = {"variable": 0, "Nx": 0, "fixed": 1, "array": 1}.get(match[1])
+    if iface is None:
+        raise ValueError(f"cell interface must be variable/Nx/fixed/array: {text!r}")
+    lmul = int(match[2])
+    if lmul not in SINF_LMULS:
+        raise ValueError(f"cell LMUL must be 1/2/4/8: {text!r}")
+    return (SINF_INTERFACE_TEXT[iface], lmul, match[3])
+
+
+SINF_CELL_LEGACY = ("Nx", 1, "unmasked")
+
+
+def _sinf_spacing(value, fmt):
+    """S(t): normal binade spacing, or the minimum subnormal elsewhere."""
+    if value == 0 or value < fmt.minnormal:
+        return fmt.minsubnormal
+    return power2(floor_log2_fraction(value) - fmt.frac)
+
+
+def _sinf_metrics(bounds, got, fmt):
+    """Exact true-ULP L/U over an MPFR-enclosed truth interval.
+
+    S_min/S_max are taken over the closed truth interval.  For an interval
+    crossing zero S_min is the subnormal quantum; this is conservative and
+    never invents a smaller error than the interval justifies.
+    """
+    lo, hi = bounds
+    if lo > hi:
+        raise RuntimeError("sinf truth interval is inverted")
+    if lo <= 0 <= hi:
+        s_min = fmt.minsubnormal
+        s_max = max(_sinf_spacing(abs(lo), fmt), _sinf_spacing(abs(hi), fmt))
+    else:
+        a, b = (lo, hi) if lo > 0 else (-hi, -lo)
+        s_min, s_max = _sinf_spacing(a, fmt), _sinf_spacing(b, fmt)
+    g = ieee_fraction(got, fmt)
+    if lo <= g <= hi:
+        d_min = Fraction(0)
+    else:
+        d_min = min(abs(g - lo), abs(g - hi))
+    d_max = max(abs(g - lo), abs(g - hi))
+    return d_min / s_max, d_max / s_min
+
+
+def sinf_reference(bounds, signs, fmt=B32):
+    """Return a traceable RNE reference only when both directed endpoints agree.
+
+    This is intentionally separate from true-ULP judging.  A reference is
+    never invented: if RNDD/RNDU endpoints round to different target bits (or
+    only differ in signed zero), the caller records unresolved, not zero.
+    """
+    lo, hi = bounds
+    left = round_rne_bits(lo, fmt, signs[0])
+    right = round_rne_bits(hi, fmt, signs[1])
+    if left != right:
+        if left & ~fmt.sign == 0 and right & ~fmt.sign == 0:
+            return None, "zero_sign_unresolved"
+        return None, "unresolved"
+    return left, "ok"
+
+
+def _sinf_verdict(lower, upper, threshold):
+    if upper <= threshold:
+        return "pass"
+    if lower > threshold:
+        return "fail"
+    return "unresolved"
+
+
+def _truth_sign(bounds):
+    """Sign of a nonzero truth interval; None if it is not yet determined."""
+    lo, hi = bounds
+    if lo > 0:
+        return 1
+    if lo < 0 and hi < 0:
+        return -1
+    if lo == 0 and hi == 0:
+        return 0
+    return None
+
+
+def _sinf_gate_verdict(numeric, semantic):
+    """Combine independent numeric and semantic outcomes for one threshold."""
+    if semantic == "fail" or numeric == "fail":
+        return "fail"
+    if semantic == "unresolved" or numeric == "unresolved":
+        return "unresolved"
+    return "pass"
+
+
+def sinf_certify(mpfr, x_bits, y_bits, precisions=(512, 1024, 2048)):
+    """Judge one sinf/f32 output at both true-ULP thresholds.
+
+    Numeric bounds/verdicts, semantic sign/class status, and the per-threshold
+    combined gate are kept separate.  fflags/errno are NOT read or gated here;
+    they belong to the separate collector/state evidence.  A numeric pass never
+    turns an unproven sign or a semantic failure into a pass.
+    """
+    fmt = B32
+    xkind = ieee_kind(x_bits, fmt)
+    ykind = ieee_kind(y_bits, fmt)
+    result = {"x_bits": x_bits, "y_bits": y_bits, "expected_kind": xkind,
+              "lower": None, "upper": None, "precision": 0,
+              "numeric_verdict_1_0": "unresolved",
+              "numeric_verdict_3_5": "unresolved",
+              "semantic_status": "unresolved", "semantic_reason": "",
+              "verdict_1_0": "unresolved", "verdict_3_5": "unresolved",
+              "semantic_ok": False, "reason": ""}
+
+    def finish(numeric10, numeric35, semantic, semantic_reason, numeric_reason=""):
+        result.update(numeric_verdict_1_0=numeric10, numeric_verdict_3_5=numeric35,
+                      semantic_status=semantic, semantic_reason=semantic_reason,
+                      semantic_ok=(semantic == "pass"),
+                      verdict_1_0=_sinf_gate_verdict(numeric10, semantic),
+                      verdict_3_5=_sinf_gate_verdict(numeric35, semantic),
+                      reason=semantic_reason or numeric_reason or "ok")
+        return result
+
+    if xkind == "nan" or xkind == "inf":
+        quiet = ykind == "nan" and bool(y_bits & (1 << (fmt.frac - 1)))
+        reason = ("nan_expected_qnan" if xkind == "nan" else "inf_expected_qnan") if quiet else (
+            "nan_output_not_qnan" if xkind == "nan" else "inf_output_not_qnan")
+        return finish("n/a", "n/a", "pass" if quiet else "fail", reason)
+
+    if xkind == "zero":
+        if ykind == "zero":
+            sign_ok = bool(x_bits & fmt.sign) == bool(y_bits & fmt.sign)
+            return finish("pass", "pass", "pass" if sign_ok else "fail",
+                          "zero_exact" if sign_ok else "zero_sign_mismatch")
+        if ykind in ("normal", "subnormal"):
+            # Exact zero input with a finite nonzero output: true error is
+            # |y|/2^-149, not a fabricated zero certificate.
+            error = abs(ieee_fraction(y_bits, fmt)) / fmt.minsubnormal
+            numeric10 = _sinf_verdict(error, error, SINF_THRESHOLDS[0])
+            numeric35 = _sinf_verdict(error, error, SINF_THRESHOLDS[1])
+            result.update(lower=error, upper=error, precision=0)
+            return finish(numeric10, numeric35, "fail", "zero_input_nonzero_output")
+        # Non-finite output from exact zero has no finite error bound.
+        result.update(lower=None, upper=None, precision=0)
+        return finish("unresolved", "unresolved", "fail", "zero_input_nonfinite_output")
+
+    if ykind not in ("normal", "subnormal", "zero"):
+        result.update(lower=None, upper=None, precision=0)
+        return finish("fail", "fail", "fail", "finite_truth_nonfinite_output")
+
+    last = None
+    for precision in precisions:
+        bounds, _signs, status = mpfr.bounds("sin", x_bits, None, fmt, precision)
+        if status != "ok":
+            last = (None, None, precision, "unresolved", "unresolved",
+                    "unresolved", status, status)
+            continue
+        try:
+            lower, upper = _sinf_metrics(bounds, y_bits, fmt)
+        except ValueError as exc:
+            last = (None, None, precision, "unresolved", "unresolved",
+                    "unresolved", str(exc), str(exc))
+            continue
+        numeric10 = _sinf_verdict(lower, upper, SINF_THRESHOLDS[0])
+        numeric35 = _sinf_verdict(lower, upper, SINF_THRESHOLDS[1])
+        semantic, semantic_reason = "pass", ""
+        if ykind == "zero":
+            sign = _truth_sign(bounds)
+            if sign is None:
+                semantic, semantic_reason = "unresolved", "truth_sign_unresolved"
+            elif sign == 0:
+                semantic, semantic_reason = "unresolved", "truth_sign_zero_unresolved"
+            elif sign != (-1 if bool(y_bits & fmt.sign) else 1):
+                semantic, semantic_reason = "fail", "zero_sign_mismatch"
+        last = (lower, upper, precision, numeric10, numeric35,
+                semantic, semantic_reason, "")
+        if (numeric10 != "unresolved" and numeric35 != "unresolved"
+                and semantic != "unresolved"):
+            break
+    lower, upper, precision, numeric10, numeric35, semantic, semantic_reason, numeric_reason = last
+    result.update(lower=lower, upper=upper, precision=precision)
+    return finish(numeric10, numeric35, semantic, semantic_reason, numeric_reason)
+
+def _sinf_load_csv(path):
+    path = Path(path)
+    opener = gzip.open if path.suffix == ".gz" else open
+    with opener(path, "rt", newline="", encoding="utf-8") as stream:
+        reader = csv.DictReader(stream)
+        rows = list(reader)
+        return rows, tuple(reader.fieldnames or ())
+
+
+def load_sinf_manifest(path):
+    rows, header = _sinf_load_csv(path)
+    missing = [name for name in SINF_MANIFEST_FIELDS if name not in header]
+    if missing:
+        raise ValueError("sinf manifest missing columns: " + ",".join(missing))
+    if not rows:
+        raise ValueError("sinf manifest is empty")
+    seen, required, benign = set(), [], []
+    for row in rows:
+        sample = row["sample_id"]
+        if not sample or sample in seen:
+            raise ValueError("sinf manifest: blank or duplicate sample_id")
+        seen.add(sample)
+        if (row["function"] != "sinf" or row["interface"] not in ("Nx", "any")
+                or row["lmul"] not in ("1", "any")):
+            raise ValueError(f"sinf manifest {sample}: expected sinf/Nx/1 (or any for a multi-cell corpus)")
+        try:
+            x = parse_bits(row["x_bits"], B32, "x_bits")
+        except ValueError as exc:
+            raise ValueError(f"sinf manifest {sample}: {exc}") from exc
+        kind = ieee_kind(x, B32)
+        expected = row["expected_kind"]
+        if expected not in ("finite", "zero", "subnormal", "inf", "nan"):
+            raise ValueError(f"sinf manifest {sample}: invalid expected_kind")
+        actual_kind = "nan" if kind == "nan" else kind
+        if expected == "finite" and actual_kind != "normal":
+            raise ValueError(f"sinf manifest {sample}: expected finite but x is {actual_kind}")
+        if expected in ("zero", "subnormal", "inf") and actual_kind != expected:
+            raise ValueError(f"sinf manifest {sample}: expected {expected} but x is {actual_kind}")
+        if expected == "nan" and actual_kind != "nan":
+            raise ValueError(f"sinf manifest {sample}: expected nan but x is {actual_kind}")
+        status = row["status"]
+        if status not in ("required", "observation"):
+            raise ValueError(f"sinf manifest {sample}: invalid status")
+        if status != "required":
+            raise ValueError(f"sinf manifest {sample}: Phase1 required rows only")
+        class_ = row.get("class", "")
+        if class_ == "benign_fill":
+            benign.append(sample)
+        else:
+            # G2 corpus bundles declare their own segment names
+            # (boundary_block/edge/random_train/watch/...); the Phase1 quota
+            # below still applies whenever the pilot classes are in use.
+            required.append(dict(row, x_bits=f"{x:08x}", expected_kind=expected,
+                                 class_=class_))
+    classes = collections.Counter(row["class_"] for row in required if row["class_"])
+    pilot = any(classes.get(name) for name in ("finite_hot", "finite_cold", "special"))
+    if pilot and (classes.get("finite_hot", 0) + classes.get("finite_cold", 0) != 128 or
+                  classes.get("special", 0) != 28 or len(benign) != 16):
+        raise ValueError("sinf manifest: expected 96+32 finite, 28 special, 16 benign")
+    return required
+
+
+def load_sinf_lanes(path, manifest, cell=None):
+    """Load the judged cell's lanes and keep the mask evidence apart.
+
+    Numeric judgement uses the all-active/unmasked rows only: mask_mode
+    `alternating` rows are exception/derived evidence, `all_zero` captures emit
+    no lane rows.  frm consistency is defined over lane_active==1 rows only --
+    inactive-lane outputs are architecturally unspecified and may differ across
+    frm, so including them would turn every masked cell into a false state_fail.
+    """
+    rows, header = _sinf_load_csv(path)
+    if header not in SINF_LANE_HEADERS:
+        raise ValueError("sinf lanes header must be " + ",".join(FIELDS)
+                         + " (+ optional rne_ref_ulp / mask,mask_mode,lane_active)")
+    extended = "mask" in header
+    wanted_cell = SINF_CELL_LEGACY if cell is None else cell
+    gate = collections.defaultdict(dict)
+    evidence = collections.defaultdict(list)
+    by_sample = {row["sample_id"] for row in manifest}
+    for lineno, row in enumerate(rows, 2):
+        if row["function"] != "sinf":
+            raise ValueError(f"sinf lanes line {lineno}: expected function sinf")
+        if row["z_bits"] != "" or row["ref_bits"] != "" or row.get("rne_ref_ulp", "") != "":
+            raise ValueError(f"sinf lanes line {lineno}: z/ref/rne_ref_ulp must be empty")
+        mask = (row.get("mask", "") or "unmasked") if extended else "unmasked"
+        mode = (row.get("mask_mode", "") or "") if extended else ""
+        active = (row.get("lane_active", "") or "1") if extended else "1"
+        if active not in ("0", "1"):
+            raise ValueError(f"sinf lanes line {lineno}: lane_active must be 0 or 1")
+        if mode == "":
+            mode = "unmasked" if mask == "unmasked" else "all_active"
+        if mode not in ("unmasked", "all_active", "alternating", "all_zero"):
+            raise ValueError(f"sinf lanes line {lineno}: unknown mask_mode {mode!r}")
+        try:
+            lmul = int(row["lmul"])
+        except ValueError:
+            raise ValueError(f"sinf lanes line {lineno}: lmul is not an integer") from None
+        this_cell = (row["interface"], lmul, mask)
+        if this_cell != wanted_cell:
+            continue
+        if cell is None and (row["interface"] != "Nx" or row["lmul"] != "1"):
+            raise ValueError("sinf lanes legacy run must be Nx/1")
+        sample = row["sample_id"]
+        try:
+            frm = parse_mode(row["frm"])
+            x = parse_bits(row["x_bits"], B32, "x_bits")
+            y = parse_bits(row["y_bits"], B32, "y_bits")
+        except ValueError as exc:
+            raise ValueError(f"sinf lanes line {lineno}: {exc}") from exc
+        if mode in ("alternating", "all_zero"):
+            evidence[mode].append((sample, frm, x, y, active))
+            continue
+        if active == "0":
+            # Inactive-lane record: kept out of the numeric gate entirely.
+            evidence["inactive_gate"].append((sample, frm, x, y, active))
+            continue
+        if sample not in by_sample:
+            raise ValueError(f"sinf lanes line {lineno}: unknown sample_id {sample}")
+        if frm in gate[sample]:
+            raise ValueError(f"sinf lanes: duplicate ({sample},{frm})")
+        gate[sample][frm] = (x, y)
+    if wanted_cell[2] == "masked":
+        alternating = evidence.get("alternating", [])
+        active = sum(1 for row in alternating if row[4] == "1")
+        inactive = sum(1 for row in alternating if row[4] == "0")
+        if not alternating:
+            raise ValueError("sinf masked cell has no alternating-mask evidence rows")
+        if active == 0 or inactive == 0:
+            raise ValueError("sinf masked cell alternating evidence must contain active and inactive lanes")
+    wanted = {(r["sample_id"], mode) for r in manifest for mode in MODES}
+    got = {(sample, mode) for sample, modes in gate.items() for mode in modes}
+    if got != wanted:
+        missing = sorted(wanted - got)[:3]
+        extra = sorted(got - wanted)[:3]
+        raise ValueError(f"sinf lanes coverage mismatch; missing={missing} extra={extra}")
+    for sample, modes in gate.items():
+        if set(modes) != set(MODES):
+            raise ValueError(f"sinf lanes {sample}: missing frm records")
+        x = next(iter(modes.values()))[0]
+        if any(value[0] != x for value in modes.values()):
+            raise ValueError(f"sinf lanes {sample}: x_bits differs across frm")
+    return gate, evidence
+
+
+def _sinf_plan_digest(manifest_path):
+    directory = Path(manifest_path).resolve().parent
+    names = ("README.md", "p1-run-params.csv", "p1-samples.csv")
+    hashes = {}
+    for name in names:
+        target = directory / name
+        if not target.is_file():
+            raise ValueError(f"sinf plan file missing: {target}")
+        hashes[name] = digest_file(target)
+    text = "".join(f"{name},{hashes[name]}\n" for name in sorted(names))
+    return hashlib.sha256(text.encode("ascii")).hexdigest(), hashes
+
+
+def _strict_count(text, name):
+    cleaned = text.replace(",", "").strip()
+    if not re.fullmatch(r"[0-9]+", cleaned):
+        raise ValueError(f"sinf COMPLETE {name} is not a decimal count")
+    value = int(cleaned)
+    if value <= 0:
+        raise ValueError(f"sinf COMPLETE {name} must be positive")
+    return value
+
+
+def _sinf_sibling(sibling_dir, *names):
+    directory = Path(sibling_dir)
+    for name in names:
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    raise ValueError("sinf judge missing sibling file: " + ",".join(names))
+
+
+def load_sinf_complete(path, manifest_path, lane_sha, run_identity, code_sha,
+                       sibling_dir=None, cell=None):
+    rows, header = _sinf_load_csv(path)
+    if header != ("role", "value"):
+        raise ValueError("sinf COMPLETE header must be role,value")
+    values = {}
+    for row in rows:
+        role, value = row["role"], row["value"]
+        if role in values:
+            raise ValueError(f"sinf COMPLETE duplicate role {role}")
+        values[role] = value
+    missing = [key for key in SINF_COMPLETE_KEYS if key not in values]
+    if missing:
+        raise ValueError("sinf COMPLETE missing roles: " + ",".join(missing))
+    if values["functions"] != "sinf":
+        raise ValueError("sinf COMPLETE functions must be sinf")
+    if values["gate_status"] != "pass":
+        raise ValueError("sinf COMPLETE gate_status is not pass")
+    if values["run_role"] != "baseline":
+        raise ValueError("sinf COMPLETE run_role is not baseline")
+    for role in ("pilot_plan_sha256", "lanes_sha256", "identity_sha256",
+                 "coverage_sha256", "groups_sha256", "states_sha256",
+                 "observer_sha256", "environment_sha256"):
+        if not HEX64.fullmatch(values[role]):
+            raise ValueError(f"sinf COMPLETE {role} is not a 64-hex digest")
+    instr_count = _strict_count(values["instr_count"], "instr_count")
+    instr_cap = _strict_count(values["instr_cap"], "instr_cap")
+    if instr_cap > SINF_INSTR_CAP:
+        raise ValueError("sinf COMPLETE instr_cap exceeds 100M")
+    if instr_count >= instr_cap:
+        raise ValueError("sinf COMPLETE instr_count is not below instr_cap")
+    if values["lanes_sha256"] != lane_sha:
+        raise ValueError("sinf COMPLETE lanes_sha256 does not match --lane-sha256")
+    if values["identity_sha256"] != run_identity:
+        raise ValueError("sinf COMPLETE identity_sha256 does not match --run-identity")
+    plan, _ = _sinf_plan_digest(manifest_path)
+    if values["pilot_plan_sha256"] != plan:
+        raise ValueError("sinf COMPLETE pilot_plan_sha256 does not match manifest bundle")
+    directory = Path(sibling_dir) if sibling_dir is not None else Path(path).resolve().parent
+    for role, names in (("coverage_sha256", ("coverage.csv",)),
+                        ("groups_sha256", ("groups.csv.gz", "groups.csv")),
+                        ("states_sha256", ("states.csv",))):
+        sibling = _sinf_sibling(directory, *names)
+        if digest_file(sibling) != values[role]:
+            raise ValueError(f"sinf COMPLETE {role} does not match {sibling}")
+    coverage_path = _sinf_sibling(directory, "coverage.csv")
+    coverage, coverage_header = _sinf_load_csv(coverage_path)
+    required_columns = ("function", "interface", "lmul", "expected_lanes",
+                        "observed_lanes", "status")
+    if any(name not in coverage_header for name in required_columns):
+        raise ValueError("sinf coverage.csv missing required columns")
+    # Coverage is per (cell, corpus segment). The judged cell is the only one
+    # that may contribute rows; every segment row must be complete and the
+    # totals must match, so a partially covered corpus cannot be signed off.
+    wanted_cell = SINF_CELL_LEGACY if cell is None else cell
+    matching = []
+    for row in coverage:
+        if row["function"] != "sinf" or row["interface"] != wanted_cell[0]:
+            continue
+        try:
+            lmul = int(row["lmul"])
+        except ValueError:
+            raise ValueError("sinf coverage lmul is not an integer") from None
+        if lmul != wanted_cell[1]:
+            continue
+        mask = (row.get("mask", "") or "unmasked") if "mask" in coverage_header else "unmasked"
+        if mask != wanted_cell[2]:
+            continue
+        matching.append(row)
+    cell_name = f"{wanted_cell[0]}/m{wanted_cell[1]}/{wanted_cell[2]}"
+    if not matching:
+        raise ValueError(f"sinf coverage.csv has no {cell_name} row")
+    for row in matching:
+        if row["status"] != "complete":
+            raise ValueError(f"sinf coverage status is not complete ({cell_name}/{row.get('segment','all')})")
+    def lane_total(name):
+        # Per-segment rows may legitimately carry zero lanes (a mask-only or
+        # semantic-only segment); counts must still be plain decimals.
+        value = 0
+        for row in matching:
+            cleaned = (row[name] or "").replace(",", "").strip()
+            if not re.fullmatch(r"[0-9]+", cleaned):
+                raise ValueError(f"sinf coverage {name} is not a decimal count")
+            value += int(cleaned)
+        return value
+    expected_lanes = lane_total("expected_lanes")
+    observed_lanes = lane_total("observed_lanes")
+    if expected_lanes != observed_lanes:
+        raise ValueError("sinf coverage missing lanes")
+    if "expected_calls" in coverage_header:
+        expected_calls = lane_total("expected_calls")
+        observed_calls = lane_total("observed_calls")
+        if expected_calls != observed_calls:
+            raise ValueError("sinf coverage call counts differ")
+    values["cell"] = cell_name
+    values["coverage_segments"] = len(matching)
+    values["identity_adjudication"] = "not_adjudicated"
+    values["instr_count_parsed"] = str(instr_count)
+    values["instr_cap_parsed"] = str(instr_cap)
+    return values
+
+def sinf_gate(manifest, lanes, complete, lane_sha, run_identity, mpfr,
+              precisions=(512, 1024, 2048), cell=None, evidence=None):
+    """Validate pre-registration/identity and return per-sample strict rows.
+
+    Numeric, semantic and per-threshold combined outcomes remain separate.
+    A numeric failure at T=1.0 never erases a T=3.5 numeric result, and a
+    numeric unresolved is not reported as a semantic failure.
+    """
+    if not HEX64.fullmatch(lane_sha):
+        raise ValueError("lane_sha256 must be exactly 64 lowercase hex")
+    if not HEX64.fullmatch(run_identity):
+        raise ValueError("run_identity must be exactly 64 lowercase hex")
+    wanted_cell = SINF_CELL_LEGACY if cell is None else cell
+    alternating = (evidence or {}).get("alternating", []) if wanted_cell[2] == "masked" else []
+    required = {r["sample_id"]: r for r in manifest
+                if r.get("class_", r.get("class", "")) != "benign_fill"}
+    missing = sorted(set(required) - set(lanes))
+    extra = sorted(set(lanes) - set(required))
+    if missing or extra:
+        raise ValueError(f"sinf manifest/lane key mismatch: missing={missing[:3]} extra={extra[:3]}")
+    rows, counts = [], collections.Counter()
+    for sample in sorted(required):
+        modes = lanes[sample]
+        x_bits = modes[MODES[0]][0]
+        if x_bits != int(required[sample]["x_bits"], 16):
+            raise ValueError(f"sinf manifest/lane x_bits mismatch for {sample}")
+        y_bits = [modes[mode][1] for mode in MODES]
+        # frm consistency only over lane_active==1 rows: load_sinf_lanes already
+        # drops lane_active==0 rows from `modes`, so inactive outputs can never
+        # turn a masked cell into a false state_fail.
+        frm_ok = len(set(y_bits)) == 1
+        # Mask channel cross-check: an alternating-mask active lane must have
+        # produced exactly the all-active output for its input lane. A mismatch
+        # means the packed-mask bit order or lane mapping is wrong.
+        mask_ok = True
+        for ev_sample, ev_frm, ev_x, ev_y, ev_active in alternating:
+            if ev_sample != sample or ev_active != "1":
+                continue
+            if ev_frm in modes and (modes[ev_frm][1] != ev_y or modes[ev_frm][0] != ev_x):
+                mask_ok = False
+                counts["mask_active_mismatch"] += 1
+                break
+        judged = sinf_certify(mpfr, x_bits, y_bits[0], precisions)
+        numeric10 = judged["numeric_verdict_1_0"]
+        numeric35 = judged["numeric_verdict_3_5"]
+        semantic = judged["semantic_status"]
+        gate10 = judged["verdict_1_0"]
+        gate35 = judged["verdict_3_5"]
+        state_ok = frm_ok and mask_ok
+        if not state_ok:
+            gate10 = gate35 = "fail"
+            counts["state_fail"] += 1
+        rows.append({"sample_id": sample, "class": required[sample].get("class_", ""),
+                     "expected_kind": required[sample]["expected_kind"],
+                     "x_bits": f"{x_bits:08x}", "y_bits": f"{y_bits[0]:08x}",
+                     "lower": "" if judged["lower"] is None else str(judged["lower"]),
+                     "upper": "" if judged["upper"] is None else str(judged["upper"]),
+                     "numeric_1_0": numeric10, "numeric_3_5": numeric35,
+                     "semantic_status": semantic,
+                     "semantic_reason": judged["semantic_reason"],
+                     "verdict_1_0": gate10, "verdict_3_5": gate35,
+                     "state_ok": state_ok,
+                     "precision": judged["precision"],
+                     "semantic_ok": semantic == "pass",
+                     "reason": judged["reason"]})
+        counts["samples"] += 1
+        for threshold, verdict, numeric in (("u10", gate10, numeric10),
+                                            ("u35", gate35, numeric35)):
+            counts[threshold + "_" + verdict] += 1
+            counts["numeric_" + threshold + "_" + numeric] += 1
+        counts["semantic_" + semantic] += 1
+        if gate10 == "pass" and gate35 == "pass":
+            if semantic == "pass" and state_ok:
+                counts["overall_pass"] += 1
+            else:
+                counts["overall_unresolved"] += 1
+        elif "fail" in (gate10, gate35):
+            counts["overall_fail"] += 1
+        else:
+            counts["overall_unresolved"] += 1
+    return rows, counts
+
 @dataclass(frozen=True)
 class Certification:
     """One RNE truth verdict with exact Fraction bounds for the worst case."""
@@ -1208,8 +1790,584 @@ def generate_headers_cli(argv):
     return 0
 
 
+def sinf_main(argv):
+    parser = argparse.ArgumentParser(
+        description="Strict sinf/f32 dual-threshold gate for pre-registered Phase1 lanes.")
+    parser.add_argument("lanes", help="lanes CSV or .csv.gz")
+    parser.add_argument("--sinf-gate", action="store_true", required=True)
+    parser.add_argument("--manifest", required=True, help="p1-samples.csv expected manifest")
+    parser.add_argument("--complete", required=True, help="COMPLETE.csv role/value marker")
+    parser.add_argument("--lane-sha256", required=True, help="expected lanes file SHA256")
+    parser.add_argument("--run-identity", required=True, help="expected identity_sha256")
+    parser.add_argument("--cell", default=None,
+                        help="judged cell: variable-m2-masked / fixed-m8-unmasked "
+                             "(default Nx/1/unmasked for the Phase1 single-cell ledger)")
+    parser.add_argument("--mpfr-library")
+    parser.add_argument("--precisions", default="512,1024,2048")
+    args = parser.parse_args(argv)
+    try:
+        precisions = tuple(int(value) for value in args.precisions.split(","))
+        if precisions != (512, 1024, 2048):
+            raise ValueError("sinf gate requires fixed precision ladder 512,1024,2048")
+        if not Path(args.lanes).is_file():
+            raise ValueError("sinf gates requires a regular lanes file (no stdin)")
+        actual_lane_sha = digest_file(args.lanes)
+        if actual_lane_sha != args.lane_sha256:
+            raise ValueError("lane file SHA256 does not match --lane-sha256")
+        cell = None if args.cell is None else parse_sinf_cell(args.cell)
+        cell_name = "legacy/Nx/m1/unmasked" if cell is None else "/".join(
+            (cell[0], f"m{cell[1]}", cell[2]))
+        manifest = load_sinf_manifest(args.manifest)
+        code_sha = digest_file(__file__)
+        complete = load_sinf_complete(args.complete, args.manifest, actual_lane_sha,
+                                      args.run_identity, code_sha,
+                                      sibling_dir=Path(args.lanes).resolve().parent, cell=cell)
+        lanes, evidence = load_sinf_lanes(args.lanes, manifest, cell)
+        mpfr = MPFR(args.mpfr_library)
+        print(f"# sinf_gate mpfr_library={mpfr.path} mpfr_version={mpfr.version}", file=sys.stderr)
+        print(f"# lane_sha256={actual_lane_sha} run_identity={args.run_identity} "
+              f"plan_sha256={complete['pilot_plan_sha256']} code_sha256={code_sha} "
+              f"identity_adjudication={complete['identity_adjudication']} cell={cell_name} "
+              f"coverage_segments={complete['coverage_segments']}", file=sys.stderr)
+        print("# thresholds=1.0,3.5; truth_interval=MPFR RNDD/RNDU; "
+              "flags/errno are not gated", file=sys.stderr)
+        rows, counts = sinf_gate(manifest, lanes, complete, actual_lane_sha,
+                                 args.run_identity, mpfr, precisions, cell=cell, evidence=evidence)
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        fields = ("sample_id", "class", "expected_kind", "x_bits", "y_bits",
+                  "lower", "upper", "numeric_1_0", "numeric_3_5",
+                  "semantic_status", "semantic_reason", "verdict_1_0",
+                  "verdict_3_5", "state_ok", "precision", "semantic_ok", "reason")
+        writer.writerow(fields)
+        for row in rows:
+            writer.writerow([row[name] for name in fields])
+        print("# summary " + " ".join(f"{k}={v}" for k, v in sorted(counts.items())),
+              file=sys.stderr)
+        if counts["overall_pass"] != counts["samples"] or counts["overall_pass"] == 0:
+            return 1
+        return 0
+    except (ValueError, OSError, RuntimeError, AttributeError) as exc:
+        print(f"sinf_gate: {exc}", file=sys.stderr)
+        return 1
+
+# ---------------------------------------------------------------------------
+# Opt-in f32 VLA Nx cell gate (cosf).
+#
+# Scope: one cell = (interface="Nx", LMUL in {1,2,4,8}, mask="unmasked").  The
+# installed archive exports only `_ZGV{m}Nxv_cosf`, so masked and fixed-N cells
+# are out of scope and are rejected rather than silently skipped.
+#
+# The gate reads one lanes.csv.gz plus the collector's COMPLETE.csv, re-derives
+# truth from the frozen corpus x_bits with MPFR, and judges BOTH thresholds
+# (1.0 and 3.5 true-ULP) from the SAME lane rows in one pass: a 1.0 failure
+# never stops the 3.5 judgement.  frm/flags/errno are checked from the
+# collector's groups.csv.gz as separate state evidence, never folded into the
+# numeric verdict.
+# ---------------------------------------------------------------------------
+CELL_THRESHOLDS = (Fraction(1), Fraction(7, 2))
+CELL_THRESHOLD_NAMES = ("1.0", "3.5")
+CELL_MASK = "unmasked"
+# The MPFR entry point each judged name is bound to.  `cosf` is an f32 format,
+# not a separate MPFR function, so the truth comes from plain mpfr_cos.
+CELL_MPFR_SYMBOL = {"cosf": TRUTH_SYMBOL["cosf"]}
+# The collector fixes the semantic probe grid for cell runs: single-value
+# broadcast (so a call's aggregated fflags are attributable to one input) over
+# all four entering-VL states.
+CELL_SEMANTIC_MIXED = 1
+CELL_SEMANTIC_IVS = 4
+CELL_CORPUS = {
+    "cosf": ("cosf-accuracy-corpus.h", 8192,
+             "b45403b56fe43888ce42de3b88fe63a5345b5b709d407fd1817b2c8d45ba1376"),
+}
+CELL_MANIFEST = "cosf-accuracy-manifest.csv"
+CELL_SEMANTICS = "cosf-semantics.h"
+CELL_MANIFEST_FIELDS = ("index", "x_bits", "reference_bits", "segment", "expected_kind",
+                        "active", "source")
+CELL_COMPLETE_KEYS = ("run_role", "archive_sha256", "functions", "interfaces", "lmuls",
+                      "samples", "max_instr", "guest_instructions", "exec_status",
+                      "observer_sha256", "environment_sha256", "lanes_sha256",
+                      "groups_sha256", "coverage_sha256")
+CELL_LANE_FIELDS = ("function", "interface", "lmul", "sample_id", "frm", "x_bits",
+                    "z_bits", "y_bits")
+CELL_GROUP_FIELDS = ("function", "interface", "lmul", "frm", "kind", "group_id", "n",
+                     "emitted", "incoming_vl", "frm_after", "flags", "errno")
+CELL_SUMMARY_FIELDS = ("function", "interface", "lmul", "mask", "samples", "active",
+                       "inactive", "state", "pass_1_0", "fail_1_0", "unresolved_1_0",
+                       "ulp_1_0", "pass_3_5", "fail_3_5", "unresolved_3_5", "ulp_3_5",
+                       "verdict")
+
+
+def _c_array(text, name, count):
+    match = re.search(r"\b" + re.escape(name) + r"\s*\[[^]]*\]\s*=\s*\{(.*?)\};", text, re.S)
+    if not match:
+        raise ValueError("frozen corpus header lacks array " + name)
+    values = [int(token, 16) for token in re.findall(r"0x[0-9a-fA-F]+", match[1])]
+    if len(values) != count:
+        raise ValueError(f"frozen corpus array {name} has {len(values)} points, expected {count}")
+    return values
+
+
+def load_cell_corpus(directory, function):
+    directory = Path(directory)
+    name, count, digest = CELL_CORPUS[function]
+    path = directory / name
+    if not path.is_file():
+        raise ValueError("frozen accuracy corpus header is missing: " + str(path))
+    if digest_file(path) != digest:
+        raise ValueError("frozen accuracy corpus header SHA256 does not match the registered identity: " + name)
+    text = path.read_text(encoding="ascii")
+    xs = _c_array(text, "input_bits", count)
+    refs = _c_array(text, "reference_bits", count)
+    manifest_path = directory / CELL_MANIFEST
+    if not manifest_path.is_file():
+        raise ValueError("frozen accuracy corpus manifest is missing: " + str(manifest_path))
+    rows, header = _sinf_load_csv(manifest_path)
+    missing = [field for field in CELL_MANIFEST_FIELDS if field not in header]
+    if missing:
+        raise ValueError("accuracy manifest missing columns: " + ",".join(missing))
+    if len(rows) != count:
+        raise ValueError(f"accuracy manifest has {len(rows)} rows, expected {count}")
+    segments, kinds, active = [], [], []
+    for index, row in enumerate(rows):
+        if int(row["index"]) != index:
+            raise ValueError("accuracy manifest indexes are not contiguous")
+        if int(row["x_bits"], 16) != xs[index] or int(row["reference_bits"], 16) != refs[index]:
+            raise ValueError(f"accuracy manifest row {index} disagrees with the corpus header")
+        if row["active"] not in ("0", "1"):
+            raise ValueError(f"accuracy manifest row {index} has an invalid active flag")
+        segments.append(row["segment"])
+        kinds.append(row["expected_kind"])
+        active.append(row["active"] == "1")
+    return {"x": xs, "reference": refs, "segment": segments, "kind": kinds,
+            "active": active, "count": count, "sha256": digest}
+
+
+def load_cell_semantics(directory, function):
+    path = Path(directory) / CELL_SEMANTICS
+    if not path.is_file():
+        raise ValueError("frozen semantic table is missing: " + str(path))
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"static const uint32_t\s+\w*semantic\w*\s*\[\s*\]\s*\[\s*2\s*\]\s*=\s*\{(.*?)\n\s*\};",
+                      text, re.S)
+    if not match:
+        raise ValueError("frozen semantic table was not found in " + str(path))
+    pairs = [(int(a, 16), int(b, 16)) for a, b in
+             re.findall(r"\{\s*0x([0-9a-fA-F]+)[uU]?\s*,\s*0x([0-9a-fA-F]+)[uU]?\s*\}", match[1])]
+    if not pairs:
+        raise ValueError("frozen semantic table is empty")
+    return path, pairs
+
+
+def load_cell_complete(path, lane_sha, function, interfaces, lmuls, samples):
+    rows, header = _sinf_load_csv(path)
+    values = {}
+    for row in rows:
+        role = (row.get("role") or "").strip()
+        if role in values:
+            raise ValueError("COMPLETE.csv repeats role " + role)
+        values[role] = (row.get("value") or "").strip()
+    missing = [key for key in CELL_COMPLETE_KEYS if key not in values]
+    if missing:
+        raise ValueError("COMPLETE.csv is missing roles: " + ",".join(missing))
+    if values["lanes_sha256"] != lane_sha:
+        raise ValueError("COMPLETE.csv lanes_sha256 does not match the judged lanes file")
+    if values["functions"] != function:
+        raise ValueError("COMPLETE.csv functions does not match --functions")
+    if values["interfaces"] != ",".join(interfaces):
+        raise ValueError("COMPLETE.csv interfaces does not match --interfaces")
+    if values["lmuls"] != ",".join(str(lmul) for lmul in lmuls):
+        raise ValueError("COMPLETE.csv lmuls does not match --lmuls")
+    if values["samples"] != str(samples):
+        raise ValueError("COMPLETE.csv samples does not match --samples")
+    if values["exec_status"] != "complete":
+        raise ValueError("COMPLETE.csv execution status is not complete: " + values["exec_status"])
+    if not HEX64.fullmatch(values["archive_sha256"]):
+        raise ValueError("COMPLETE.csv archive_sha256 is not a SHA256")
+    if not values["guest_instructions"].isdigit() or not values["max_instr"].isdigit():
+        raise ValueError("COMPLETE.csv instruction accounting is not numeric")
+    if int(values["guest_instructions"]) >= int(values["max_instr"]):
+        raise ValueError("COMPLETE.csv guest_instructions must be below the remembered cap")
+    return values
+
+
+def load_cell_lanes(path, function, interfaces, lmuls, samples, total):
+    rows, header = _sinf_load_csv(path)
+    missing = [field for field in CELL_LANE_FIELDS if field not in header]
+    if missing:
+        raise ValueError("lanes file is missing columns: " + ",".join(missing))
+    lanes = {}
+    for row in rows:
+        if row["function"] != function:
+            raise ValueError(f"lanes file mixes functions: {row['function']!r}")
+        interface = row["interface"]
+        if interface not in interfaces:
+            raise ValueError(f"lanes file carries an unexpected interface: {interface!r}")
+        lmul = int(row["lmul"])
+        if lmul not in lmuls:
+            raise ValueError(f"lanes file carries an unexpected LMUL: {lmul}")
+        match = re.fullmatch(r"C([0-9]+)", row["sample_id"])
+        if not match:
+            raise ValueError(f"corpus lanes must be C<i>, got {row['sample_id']!r}")
+        index = int(match[1])
+        if index >= samples:
+            raise ValueError(f"lanes file carries C{index} beyond --samples {samples}")
+        if int(row["frm"]) != 0:
+            continue  # only the RNE lane is judged
+        if row["z_bits"]:
+            raise ValueError("unary cosf lanes must have an empty z_bits")
+        key = (interface, lmul, index)
+        if key in lanes:
+            raise ValueError(f"duplicate judged lane for {interface}/m{lmul}/C{index}")
+        lanes[key] = (int(row["x_bits"], 16), int(row["y_bits"], 16))
+    expected = len(interfaces) * len(lmuls) * samples
+    if len(lanes) != expected:
+        raise ValueError(f"lanes file has {len(lanes)} judged rows, expected {expected}")
+    return lanes
+
+
+def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total):
+    """Check frm restoration, errno, sticky-flag range and special-value flags.
+
+    Only per-call evidence is available (fflags are aggregated for the whole
+    call), so flags are gated for the single-value semantic probes, where one
+    input is broadcast across every lane, and reported as evidence for corpus
+    groups that mix several inputs.
+    """
+    rows, header = _sinf_load_csv(path)
+    missing = [field for field in CELL_GROUP_FIELDS if field not in header]
+    if missing:
+        raise ValueError("groups file is missing columns: " + ",".join(missing))
+    nsem = len(semantics)
+    counts = {"groups": 0, "state_fail": 0, "flag_fail": 0, "flag_evidence": 0}
+    problems = []
+    for row in rows:
+        counts["groups"] += 1
+        frm = int(row["frm"])
+        after = int(row["frm_after"])
+        flags = int(row["flags"])
+        errno_value = int(row["errno"])
+        if frm != 0 or after != 0 or errno_value != 0 or not 0 <= flags <= 31:
+            counts["state_fail"] += 1
+            problems.append(f"{row['kind']}{row['group_id']}: frm {frm}->{after} "
+                            f"flags {flags} errno {errno_value}")
+            continue
+        if row["kind"] != "S":
+            continue
+        group = int(row["group_id"])
+        if not 0 <= group < nsem * CELL_SEMANTIC_IVS:
+            counts["state_fail"] += 1
+            problems.append(f"semantic group id out of range: {group}")
+            continue
+        index = group // CELL_SEMANTIC_IVS
+        entering = group % CELL_SEMANTIC_IVS
+        x = semantics[index][0]
+        kind = ieee_kind(x, B32)
+        invalid = flags & 16
+        if entering == 0:
+            # vl=0 processes no element, so no exception may be raised.
+            if invalid:
+                counts["flag_fail"] += 1
+                problems.append(f"semantic {index} entered with vl=0 but raised NV")
+            continue
+        want = kind in ("inf", "nan") and (kind == "inf" or not (x & (1 << 22)))
+        if bool(invalid) != bool(want):
+            counts["flag_fail"] += 1
+            problems.append(f"semantic {index} (0x{x:08x}) NV={bool(invalid)} expected {bool(want)}")
+    return counts, problems
+
+
+def certify_cell(mpfr, function, x_bits, y_bits, precisions):
+    """Judge one f32 cell output against both true-ULP thresholds at once."""
+    fmt = B32
+    xkind = ieee_kind(x_bits, fmt)
+    ykind = ieee_kind(y_bits, fmt)
+    result = {"x_bits": x_bits, "y_bits": y_bits, "expected_kind": xkind,
+              "lower": None, "upper": None, "precision": 0,
+              "numeric_1_0": "unresolved", "numeric_3_5": "unresolved",
+              "semantic": "unresolved", "reason": "",
+              "verdict_1_0": "unresolved", "verdict_3_5": "unresolved"}
+
+    def finish(numeric10, numeric35, semantic, reason):
+        result.update(numeric_1_0=numeric10, numeric_3_5=numeric35,
+                      semantic=semantic, reason=reason,
+                      verdict_1_0=_sinf_gate_verdict(numeric10, semantic),
+                      verdict_3_5=_sinf_gate_verdict(numeric35, semantic))
+        return result
+
+    if xkind in ("nan", "inf"):
+        quiet = ykind == "nan" and bool(y_bits & (1 << (fmt.frac - 1)))
+        return finish("n/a", "n/a", "pass" if quiet else "fail",
+                      f"{xkind}_expected_qnan" if quiet else f"{xkind}_output_not_qnan")
+
+    if xkind == "zero":
+        # cos(+/-0) is exactly 1 in every rounding mode; the zero sign is
+        # irrelevant to the result and is not a semantic failure.
+        if ykind in ("normal", "subnormal", "zero"):
+            error = abs(ieee_fraction(y_bits, fmt) - 1) / _sinf_spacing(Fraction(1), fmt)
+            numeric10 = _sinf_verdict(error, error, CELL_THRESHOLDS[0])
+            numeric35 = _sinf_verdict(error, error, CELL_THRESHOLDS[1])
+            result.update(lower=error, upper=error, precision=0)
+            exact = y_bits == 0x3F800000
+            return finish(numeric10, numeric35, "pass" if exact else "fail",
+                          "zero_input_exact_one" if exact else "zero_input_not_one")
+        return finish("unresolved", "unresolved", "fail", "zero_input_nonfinite_output")
+
+    if ykind not in ("normal", "subnormal", "zero"):
+        return finish("fail", "fail", "fail", "finite_truth_nonfinite_output")
+
+    last = None
+    for precision in precisions:
+        bounds, _signs, status = mpfr.bounds(function, x_bits, None, fmt, precision)
+        if status != "ok":
+            last = (None, None, precision, "unresolved", "unresolved", "unresolved", status)
+            continue
+        try:
+            lower, upper = _sinf_metrics(bounds, y_bits, fmt)
+        except ValueError as exc:
+            last = (None, None, precision, "unresolved", "unresolved", "unresolved", str(exc))
+            continue
+        numeric10 = _sinf_verdict(lower, upper, CELL_THRESHOLDS[0])
+        numeric35 = _sinf_verdict(lower, upper, CELL_THRESHOLDS[1])
+        semantic, reason = "pass", ""
+        if ykind == "zero":
+            sign = _truth_sign(bounds)
+            if sign is None:
+                semantic, reason = "unresolved", "truth_sign_unresolved"
+            elif sign == 0:
+                semantic, reason = "unresolved", "truth_sign_zero_unresolved"
+            elif sign != (-1 if bool(y_bits & fmt.sign) else 1):
+                semantic, reason = "fail", "zero_sign_mismatch"
+        last = (lower, upper, precision, numeric10, numeric35, semantic, reason)
+        if (numeric10 != "unresolved" and numeric35 != "unresolved"
+                and semantic != "unresolved"):
+            break
+    lower, upper, precision, numeric10, numeric35, semantic, reason = last
+    result.update(lower=lower, upper=upper, precision=precision)
+    return finish(numeric10, numeric35, semantic, reason)
+
+
+def cell_gate(corpus, semantics, lanes, function, interfaces, lmuls, samples,
+              mpfr, precisions):
+    total = corpus["count"]
+    indices = [i * total // samples for i in range(samples)]
+    per_sample = []
+    summary = []
+    for interface in interfaces:
+        for lmul in lmuls:
+            counters = {"samples": 0, "active": 0, "inactive": 0}
+            verdicts = {name: {"pass": 0, "fail": 0, "unresolved": 0}
+                        for name in CELL_THRESHOLD_NAMES}
+            # The true-ULP upper bound is a property of the sample, not of the
+            # tier, so one maximum serves both columns: the tiers differ only in
+            # the pass/fail/unresolved verdict judged from that same bound.
+            worst = None
+            for index in range(samples):
+                x, y = lanes[(interface, lmul, index)]
+                corpus_index = indices[index]
+                if x != corpus["x"][corpus_index]:
+                    raise ValueError(f"{interface}/m{lmul}/C{index} input bits disagree with "
+                                     f"frozen corpus index {corpus_index}")
+                row = certify_cell(mpfr, function, x, y, precisions)
+                row.update(function=function, interface=interface, lmul=str(lmul),
+                           sample_id=f"C{index}", corpus_index=corpus_index,
+                           segment=corpus["segment"][corpus_index],
+                           active=corpus["active"][corpus_index],
+                           expected_kind_corpus=corpus["kind"][corpus_index])
+                per_sample.append(row)
+                counters["samples"] += 1
+                counters["active" if corpus["active"][corpus_index] else "inactive"] += 1
+                if row["upper"] is not None:
+                    value = float(row["upper"])
+                    if worst is None or value > worst:
+                        worst = value
+                for name in CELL_THRESHOLD_NAMES:
+                    verdict = row["verdict_" + name.replace(".", "_")]
+                    verdicts[name][verdict] += 1
+            cell = {"function": function, "interface": interface, "lmul": str(lmul),
+                    "mask": CELL_MASK, "samples": counters["samples"],
+                    "active": counters["active"], "inactive": counters["inactive"]}
+            for name in CELL_THRESHOLD_NAMES:
+                key = name.replace(".", "_")
+                cell["pass_" + key] = verdicts[name]["pass"]
+                cell["fail_" + key] = verdicts[name]["fail"]
+                cell["unresolved_" + key] = verdicts[name]["unresolved"]
+                cell["ulp_" + key] = f"{worst:.6f}" if worst is not None else "0.000000"
+            bad = any(verdicts[name]["fail"] or verdicts[name]["unresolved"]
+                      for name in CELL_THRESHOLD_NAMES)
+            cell["verdict"] = "fail" if any(verdicts[name]["fail"] for name in CELL_THRESHOLD_NAMES) \
+                else "unresolved" if bad else "pass"
+            cell["state"] = "not_checked"
+            summary.append(cell)
+    return summary, per_sample
+
+
+def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram, command):
+    directory = Path(directory)
+    if directory.exists():
+        raise ValueError("evidence directory must not exist: " + str(directory))
+    directory.mkdir(parents=True)
+    with (directory / "summary.tsv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+        writer.writerow(CELL_SUMMARY_FIELDS)
+        for row in summary:
+            writer.writerow([row[field] for field in CELL_SUMMARY_FIELDS])
+    identity = "@".join((source, complete["archive_sha256"], refmodel, dram, "vlen128"))
+    (directory / "identity.txt").write_text(
+        identity + "\n"
+        + f"archive_sha256: {complete['archive_sha256']}\n"
+        + f"observer_sha256: {complete['observer_sha256']}\n"
+        + f"environment_sha256: {complete['environment_sha256']}\n"
+        + f"lanes_sha256: {lane_sha}\n"
+        + f"guest_instructions: {complete['guest_instructions']}\n"
+        + f"instr_cap: {complete['max_instr']}\n"
+        + f"exec_status: {complete['exec_status']}\n", encoding="utf-8")
+    (directory / "command.txt").write_text(command.rstrip("\n") + "\n", encoding="utf-8")
+    lines = []
+    for name in ("summary.tsv", "identity.txt", "command.txt"):
+        lines.append(f"{digest_file(directory / name)}  {name}")
+    (directory / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return identity
+
+
+def cell_main(argv):
+    parser = argparse.ArgumentParser(
+        description="Strict f32 VLA Nx dual-threshold (1.0/3.5 true-ULP) cell gate.")
+    parser.add_argument("lanes", help="lanes CSV or .csv.gz produced by rounding_accuracy.py analyze")
+    parser.add_argument("--cell-gate", action="store_true", required=True)
+    parser.add_argument("--complete", required=True, help="collector COMPLETE.csv")
+    parser.add_argument("--oracle-dir", required=True, help="frozen accuracy corpus directory")
+    parser.add_argument("--groups", help="collector groups.csv.gz for state/flags evidence")
+    parser.add_argument("--functions", default="cosf")
+    parser.add_argument("--interfaces", default="Nx")
+    parser.add_argument("--lmuls", required=True, help="judged LMULs, e.g. 1 or 1,2,4,8")
+    parser.add_argument("--samples", type=int, required=True)
+    parser.add_argument("--max-ulp", default="1.0,3.5",
+                        help="the two true-ULP thresholds, judged from the same lanes")
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--evidence-dir", type=Path,
+                        help="also write the summary.tsv/identity.txt/command.txt/SHA256SUMS package")
+    parser.add_argument("--source", default="glibc",
+                        help="source name for the evidence identity string")
+    parser.add_argument("--refmodel", default="nemu+mpfr",
+                        help="reference-model segment of the evidence identity string")
+    parser.add_argument("--dram", default="nodram",
+                        help="DRAM segment of the evidence identity string")
+    parser.add_argument("--command", default="", help="reproduce command text for command.txt")
+    parser.add_argument("--mpfr-library")
+    parser.add_argument("--precisions", default="512,1024,2048")
+    args = parser.parse_args(argv)
+    try:
+        precisions = tuple(int(value) for value in args.precisions.split(","))
+        if precisions != (512, 1024, 2048):
+            raise ValueError("the cell gate requires the fixed precision ladder 512,1024,2048")
+        thresholds = tuple(Fraction(value) for value in args.max_ulp.split(","))
+        if sorted(thresholds) != sorted(CELL_THRESHOLDS):
+            raise ValueError("--max-ulp must name exactly the two thresholds 1.0 and 3.5")
+        functions = parse_selection(args.functions, CELL_FUNCTIONS, "functions")
+        if len(functions) != 1:
+            raise ValueError("the cell gate judges one function per run")
+        function = functions[0]
+        interfaces = parse_selection(args.interfaces, ("Nx",), "interfaces")
+        lmuls = tuple(int(value) for value in args.lmuls.split(","))
+        if not lmuls or any(lmul not in (1, 2, 4, 8) for lmul in lmuls):
+            raise ValueError("--lmuls must be a subset of 1,2,4,8")
+        if len(set(lmuls)) != len(lmuls):
+            raise ValueError("--lmuls must not repeat a cell")
+        if args.samples <= 0:
+            raise ValueError("--samples must be positive")
+        if args.out_dir.exists():
+            raise ValueError("--out-dir must not exist: " + str(args.out_dir))
+        if not Path(args.lanes).is_file():
+            raise ValueError("the cell gate requires a regular lanes file (no stdin)")
+        lane_sha = digest_file(args.lanes)
+        corpus = load_cell_corpus(args.oracle_dir, function)
+        if args.samples > corpus["count"]:
+            raise ValueError(f"--samples {args.samples} exceeds the frozen corpus "
+                             f"({corpus['count']} points)")
+        semantics_path, semantics = load_cell_semantics(args.oracle_dir, function)
+        complete = load_cell_complete(args.complete, lane_sha, function, interfaces,
+                                     lmuls, args.samples)
+        lanes = load_cell_lanes(args.lanes, function, interfaces, lmuls, args.samples,
+                                corpus["count"])
+        state = None
+        if args.groups:
+            state, problems = load_cell_state(args.groups, function, semantics, interfaces,
+                                              lmuls, args.samples, corpus["count"])
+            for line in problems[:20]:
+                print("# state " + line, file=sys.stderr)
+        else:
+            problems = []
+            print("# no --groups: frm/flags/errno state evidence is not gated", file=sys.stderr)
+        mpfr = MPFR(args.mpfr_library)
+        print(f"# cell_gate mpfr_library={mpfr.path} mpfr_version={mpfr.version} "
+              f"truth=mpfr_{CELL_MPFR_SYMBOL[function]}", file=sys.stderr)
+        print(f"# lane_sha256={lane_sha} corpus_sha256={corpus['sha256']} "
+              f"semantics_sha256={digest_file(semantics_path)} "
+              f"functions={function} interfaces={','.join(interfaces)} "
+              f"lmuls={','.join(str(l) for l in lmuls)} samples={args.samples} "
+              f"thresholds={','.join(CELL_THRESHOLD_NAMES)}", file=sys.stderr)
+        summary, per_sample = cell_gate(corpus, semantics, lanes, function, interfaces,
+                                       lmuls, args.samples, mpfr, precisions)
+        args.out_dir.mkdir(parents=True)
+        sample_fields = ("function", "interface", "lmul", "sample_id", "corpus_index",
+                         "segment", "active", "expected_kind_corpus", "x_bits", "y_bits",
+                         "lower", "upper", "precision", "numeric_1_0", "numeric_3_5",
+                         "semantic", "verdict_1_0", "verdict_3_5", "reason")
+        with (args.out_dir / "ulp-per-sample.csv").open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(sample_fields)
+            for row in per_sample:
+                writer.writerow([
+                    row["function"], row["interface"], row["lmul"], row["sample_id"],
+                    row["corpus_index"], row["segment"], int(row["active"]),
+                    row["expected_kind_corpus"], f"{row['x_bits']:08x}", f"{row['y_bits']:08x}",
+                    "" if row["lower"] is None else f"{float(row['lower']):.6f}",
+                    "" if row["upper"] is None else f"{float(row['upper']):.6f}",
+                    row["precision"], row["numeric_1_0"], row["numeric_3_5"],
+                    row["semantic"], row["verdict_1_0"], row["verdict_3_5"], row["reason"]])
+        state_status = "not_checked"
+        if state is not None:
+            state_status = "pass" if (state["state_fail"] == 0 and state["flag_fail"] == 0) else "fail"
+            with (args.out_dir / "state-check.tsv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+                writer.writerow(("check", "count"))
+                for key in ("groups", "state_fail", "flag_fail", "flag_evidence"):
+                    writer.writerow((key, state[key]))
+                writer.writerow(("status", state_status))
+        for row in summary:
+            row["state"] = state_status
+        with (args.out_dir / "summary.tsv").open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+            writer.writerow(CELL_SUMMARY_FIELDS)
+            for row in summary:
+                writer.writerow([row[field] for field in CELL_SUMMARY_FIELDS])
+        failed = [row for row in summary if row["verdict"] != "pass"]
+        narrative = (f"# cells={len(summary)} failed_or_unresolved={len(failed)} "
+                     f"state={state_status} "
+                     f"thresholds={','.join(CELL_THRESHOLD_NAMES)} "
+                     f"(both judged from the same lanes)")
+        print(narrative, file=sys.stderr)
+        ok = not failed and state_status in ("pass", "not_checked")
+        if args.evidence_dir is not None:
+            identity = cell_evidence(args.evidence_dir, summary, complete, lane_sha,
+                                     args.source, args.refmodel, args.dram, args.command)
+            print(f"# evidence={args.evidence_dir} identity={identity}", file=sys.stderr)
+        if not ok:
+            return 1
+        return 0
+    except (ValueError, OSError, RuntimeError, AttributeError) as exc:
+        print(f"cell_gate: {exc}", file=sys.stderr)
+        return 1
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    # Strict sinf/f32 dual-threshold gate keeps its own parser and identity
+    # checks; it never shares the legacy analyzer's implicit defaults.
+    if "--sinf-gate" in argv:
+        return sinf_main(argv)
+    # Opt-in f32 VLA Nx cell gate: own parser, dual thresholds, own identity.
+    if "--cell-gate" in argv:
+        return cell_main(argv)
     # The historical generator used --inputs/--outdir without a mode flag;
     # accept both spellings while keeping the analyzer parser untouched.
     if any(arg == "--generate-headers" or arg == "--outdir"
@@ -1241,6 +2399,8 @@ def main(argv=None):
         if not precisions or any(p < 64 or p > 16384 for p in precisions) or any(a >= b for a, b in zip(precisions, precisions[1:])):
             raise ValueError("precisions must strictly increase and each be in [64,16384]")
         functions = parse_selection(args.functions, ALL_FUNCTIONS, "functions")
+        if any(function in CELL_FUNCTIONS for function in functions):
+            raise ValueError("cosf is judged by --cell-gate, not by the legacy nine-column analyzer")
         interfaces = parse_selection(args.interfaces, ("Nx", "array"), "interfaces")
         lmuls = parse_selection(args.lmuls, ("1", "2"), "LMULs")
         threshold = None
