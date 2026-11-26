@@ -431,7 +431,11 @@ def main():
                 raise RuntimeError('invalid bare-metal ELF entry/loader')
             linked_disassembly=run([tools['objdump'],'-d',elf],name+'/disassembly')
             if split_mode:
-                sym=direct_symbol(f,split_mode,'nx') if split_mode.startswith(('auto','direct')) else '(?:__)?'+f
+                # Alias names in the static libm: logf/__logf/__ieee754_logf.
+                # Match the whole family so a split scalar image is accepted
+                # when LTO resolves the call to the ieee754 alias.
+                sym=(direct_symbol(f,split_mode,'nx') if split_mode.startswith(('auto','direct'))
+                     else r'(?:__)?(?:ieee754_)?'+f)
                 calls=re.findall(r'\b(?:jal|j)\s+[^\n]*<'+sym+r'>',linked_disassembly)
                 if not calls: raise RuntimeError(f'{split_mode}: missing final math call {sym}')
                 entry['linked_mode_call_sites']=len(calls)
