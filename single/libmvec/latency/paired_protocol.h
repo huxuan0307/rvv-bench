@@ -138,6 +138,11 @@ extern const double *pair_seed0;
 extern const double *pair_seed1;
 extern unsigned pair_seed_count;
 
+/* binary32 corpus of the float cases.  Only the float translation units read
+ * these; the binary64 probes keep using pair_seed0/pair_seed1. */
+extern const float *pair_seed0f;
+extern const float *pair_seed1f;
+
 /* Oracle counters, reset by main for each (case, mode, N) block. */
 extern unsigned pair_checks;
 extern unsigned pair_failed;

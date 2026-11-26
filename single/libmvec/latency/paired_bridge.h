@@ -115,4 +115,105 @@ lat_pair_san_m2 (vfloat64m2_t r, vbool32_t m, size_t vl)
   return __riscv_vmerge (zero, r, m, vl);
 }
 
+/* ---- binary32 helpers (the float unary families) ---------------------
+ *
+ * Same bridge contract as the binary64 helpers above: d = r - r is a
+ * value-independent +0.0 that still carries the return dependency, and
+ * x_next = seed + d restores the frozen bit pattern.  With SEW=32 the mask
+ * register grouping changes with LMUL (m1 vbool32 .. m8 vbool4), so each
+ * LMUL gets its own scrub type; the integer merge keeps inactive lanes
+ * finite before the FP bridge.
+ */
+PAIR_AI vfloat32m1_t
+lat_pair_zero_f32m1 (vfloat32m1_t r)
+{
+  vfloat32m1_t d;
+  __asm__ volatile ("vfsub.vv %0, %1, %1" : "=vr"(d) : "vr"(r));
+  return d;
+}
+
+PAIR_AI vfloat32m2_t
+lat_pair_zero_f32m2 (vfloat32m2_t r)
+{
+  vfloat32m2_t d;
+  __asm__ volatile ("vfsub.vv %0, %1, %1" : "=vr"(d) : "vr"(r));
+  return d;
+}
+
+PAIR_AI vfloat32m4_t
+lat_pair_zero_f32m4 (vfloat32m4_t r)
+{
+  vfloat32m4_t d;
+  __asm__ volatile ("vfsub.vv %0, %1, %1" : "=vr"(d) : "vr"(r));
+  return d;
+}
+
+PAIR_AI vfloat32m8_t
+lat_pair_zero_f32m8 (vfloat32m8_t r)
+{
+  vfloat32m8_t d;
+  __asm__ volatile ("vfsub.vv %0, %1, %1" : "=vr"(d) : "vr"(r));
+  return d;
+}
+
+PAIR_AI vfloat32m1_t
+lat_pair_add_f32m1 (vfloat32m1_t seed, vfloat32m1_t d)
+{
+  vfloat32m1_t x;
+  __asm__ volatile ("vfadd.vv %0, %1, %2" : "=vr"(x) : "vr"(seed), "vr"(d));
+  return x;
+}
+
+PAIR_AI vfloat32m2_t
+lat_pair_add_f32m2 (vfloat32m2_t seed, vfloat32m2_t d)
+{
+  vfloat32m2_t x;
+  __asm__ volatile ("vfadd.vv %0, %1, %2" : "=vr"(x) : "vr"(seed), "vr"(d));
+  return x;
+}
+
+PAIR_AI vfloat32m4_t
+lat_pair_add_f32m4 (vfloat32m4_t seed, vfloat32m4_t d)
+{
+  vfloat32m4_t x;
+  __asm__ volatile ("vfadd.vv %0, %1, %2" : "=vr"(x) : "vr"(seed), "vr"(d));
+  return x;
+}
+
+PAIR_AI vfloat32m8_t
+lat_pair_add_f32m8 (vfloat32m8_t seed, vfloat32m8_t d)
+{
+  vfloat32m8_t x;
+  __asm__ volatile ("vfadd.vv %0, %1, %2" : "=vr"(x) : "vr"(seed), "vr"(d));
+  return x;
+}
+
+PAIR_AI vfloat32m1_t
+lat_pair_san_f32m1 (vfloat32m1_t r, vbool32_t m, size_t vl)
+{
+  vfloat32m1_t zero = __riscv_vfmv_v_f_f32m1 (0.0, vl);
+  return __riscv_vmerge (zero, r, m, vl);
+}
+
+PAIR_AI vfloat32m2_t
+lat_pair_san_f32m2 (vfloat32m2_t r, vbool16_t m, size_t vl)
+{
+  vfloat32m2_t zero = __riscv_vfmv_v_f_f32m2 (0.0, vl);
+  return __riscv_vmerge (zero, r, m, vl);
+}
+
+PAIR_AI vfloat32m4_t
+lat_pair_san_f32m4 (vfloat32m4_t r, vbool8_t m, size_t vl)
+{
+  vfloat32m4_t zero = __riscv_vfmv_v_f_f32m4 (0.0, vl);
+  return __riscv_vmerge (zero, r, m, vl);
+}
+
+PAIR_AI vfloat32m8_t
+lat_pair_san_f32m8 (vfloat32m8_t r, vbool4_t m, size_t vl)
+{
+  vfloat32m8_t zero = __riscv_vfmv_v_f_f32m8 (0.0, vl);
+  return __riscv_vmerge (zero, r, m, vl);
+}
+
 #endif /* PAIRED_BRIDGE_H */

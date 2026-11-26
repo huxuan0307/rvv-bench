@@ -74,6 +74,8 @@ unsigned pair_streams;
 unsigned pair_repeat = 1;
 const double *pair_seed0;
 const double *pair_seed1;
+const float *pair_seed0f;
+const float *pair_seed1f;
 unsigned pair_seed_count;
 
 /* Oracle counters incremented by the probes. */
@@ -96,6 +98,10 @@ typedef struct
   unsigned (*seed_count) (void);
   uint64_t (*seed_fnv) (unsigned);
   uint64_t (*pair_fnv) (unsigned);
+  /* binary32 seed getters; NULL for the binary64 functions (trailing fields
+   * may be omitted in the initializers, which zero-initialises them). */
+  const float *(*seed0f) (void);
+  const float *(*seed1f) (void);
 } pair_function;
 
 static const pair_function pair_functions[] = {
@@ -128,6 +134,11 @@ static const pair_function pair_functions[] = {
   { "exp", &pair_group_exp, pair_exp_seed_init, pair_exp_seed0_ptr,
     pair_exp_seed1_ptr, pair_exp_seed_count, pair_exp_seed_fnv,
     pair_exp_pair_fnv },
+#endif
+#ifdef PAIRED_GROUP_COSF
+  { "cosf", &pair_group_cosf, pair_cosf_seed_init, 0, 0,
+    pair_cosf_seed_count, pair_cosf_seed_fnv, pair_cosf_pair_fnv,
+    pair_cosf_seed0_ptr, pair_cosf_seed1_ptr },
 #endif
 #ifdef PAIRED_GROUP_CALIB
   { "calib", &pair_group_calib, pair_atan_seed_init, pair_atan_seed0_ptr,
@@ -548,8 +559,10 @@ main (void)
         if (pair_n_list[i] > max_n)
           max_n = pair_n_list[i];
       f->seed_init (max_n);
-      pair_seed0 = f->seed0 ();
-      pair_seed1 = f->seed1 ();
+      pair_seed0 = f->seed0 ? f->seed0 () : 0;
+      pair_seed1 = f->seed1 ? f->seed1 () : 0;
+      pair_seed0f = f->seed0f ? f->seed0f () : 0;
+      pair_seed1f = f->seed1f ? f->seed1f () : 0;
       pair_seed_count = f->seed_count ();
       for (unsigned i = 0; i < pair_nn; ++i)
         {

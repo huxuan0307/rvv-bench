@@ -10,6 +10,7 @@ extern const pair_probe_group pair_group_acos;
 extern const pair_probe_group pair_group_log10;
 extern const pair_probe_group pair_group_sin;
 extern const pair_probe_group pair_group_exp;
+extern const pair_probe_group pair_group_cosf;
 extern const pair_probe_group pair_group_calib;
 
 /* Seed identity for one function: convert the frozen header prefixes to
@@ -49,6 +50,14 @@ const double *pair_sin_seed1_ptr (void);
 unsigned pair_sin_seed_count (void);
 uint64_t pair_sin_seed_fnv (unsigned n);
 uint64_t pair_sin_pair_fnv (unsigned n);
+
+/* binary32 seed interface: float pointers, same identity contract. */
+void pair_cosf_seed_init (unsigned n);
+const float *pair_cosf_seed0_ptr (void);
+const float *pair_cosf_seed1_ptr (void);
+unsigned pair_cosf_seed_count (void);
+uint64_t pair_cosf_seed_fnv (unsigned n);
+uint64_t pair_cosf_pair_fnv (unsigned n);
 
 void pair_exp_seed_init (unsigned n);
 const double *pair_exp_seed0_ptr (void);
