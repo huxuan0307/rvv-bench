@@ -631,8 +631,19 @@ def audit_noop(objdump, nm, path, outdir, label):
 # paired exact-input protocol (--protocol paired)
 # ==========================================================================
 PAIRED_DEFAULT_FUNCTIONS = ("atan", "atan2", "acos", "log10")
-PAIRED_FUNCTIONS = (*PAIRED_DEFAULT_FUNCTIONS, "sin", "exp")
+PAIRED_FUNCTIONS = (*PAIRED_DEFAULT_FUNCTIONS, "sin", "exp", "cosf")
+# binary32 (SEW=32) families of the paired protocol.  Only cosf is registered
+# here so far: its frozen ABI is the four VLA-unmasked entries
+# _ZGV{L}Nxv_cosf (LMUL m1/m2/m4/m8), one vector argument and no vl.
+PAIRED_F32_FUNCTIONS = ("cosf",)
+# Families that register latency probes only: their four-stream throughput twin
+# is out of scope for the K=1 dependency-chain measurement.
+PAIRED_LATENCY_ONLY_FUNCTIONS = ("cosf",)
 PAIRED_UNARY_DEFAULT_N = "128,256"
+# binary32 needs a wider corpus slice per call: the K=1 window has
+# ncall = N / lanes calls, and at m8 (32 lanes) N=128 leaves four calls per
+# pass, which saturates --timing-repeat 64 far below the 20,000-cycle window.
+PAIRED_F32_UNARY_DEFAULT_N = "512"
 PAIRED_ATAN2_DEFAULT_N = "256,512"
 PAIRED_DEFAULT_K = "0,1,2,4,8"
 PAIRED_DEFAULT_STREAMS = "1,2,4"
@@ -659,13 +670,44 @@ def parse_timing_repeat(text):
         raise ValueError(
             f"--timing-repeat must be 'auto' or an integer in [1,64]: {text!r}")
     return value
+# Bit index of PAIRED_CASE_DIMS is the PAIR_PROBE_MASK bit of the matching
+# probe in the C tables (paired_probe_impl.inc for binary64, paired_probe_f32.inc
+# for binary32): 0..7 m1/m2 x fixed|scalable x unmasked|masked, 8 m1_auto
+# (binary64 only), 9..12 m4 and 13..16 m8 for the binary32 grid.
 PAIRED_CASE_DIMS = (("m1", "fixed", False), ("m1", "scalable", False),
                     ("m1", "fixed", True), ("m1", "scalable", True),
                     ("m2", "fixed", False), ("m2", "scalable", False),
                     ("m2", "fixed", True), ("m2", "scalable", True),
-                    ("m1", "auto", False))
+                    ("m1", "auto", False),
+                    ("m4", "fixed", False), ("m4", "scalable", False),
+                    ("m4", "fixed", True), ("m4", "scalable", True),
+                    ("m8", "fixed", False), ("m8", "scalable", False),
+                    ("m8", "fixed", True), ("m8", "scalable", True))
 # 自动向量化用例只对这两个函数开放。
 PAIRED_AUTO_FUNCTIONS = ("sin", "exp")
+# cosf registers only the VLA-unmasked cell of each LMUL: the candidate archive
+# defines _ZGV{L}Nxv_cosf (one vector argument, no vl) and no fixed or masked
+# entry, so other cells would not even link.
+PAIRED_F32_VLA_DIMS = (("m1", "scalable", False), ("m2", "scalable", False),
+                       ("m4", "scalable", False), ("m8", "scalable", False))
+
+
+def paired_case_dims(fn):
+    """Cases one function registers, in PAIRED_CASE_DIMS order."""
+    if fn in PAIRED_F32_FUNCTIONS:
+        return PAIRED_F32_VLA_DIMS
+    return PAIRED_CASE_DIMS[:9]
+
+
+def paired_lanes(fn, lmul, layout, vlen):
+    """Lanes per call of one case (SEW=64: 2/4, SEW=32: 4/8/16/32)."""
+    if fn in PAIRED_F32_FUNCTIONS:
+        base = {"m1": 4, "m2": 8, "m4": 16, "m8": 32}[lmul]
+    else:
+        base = {"m1": 2, "m2": 4}[lmul]
+    if layout in ("scalable", "auto"):
+        return base * (vlen // 128)
+    return base
 
 
 def pair_callee(fn, lmul, layout, masked):
@@ -674,9 +716,15 @@ def pair_callee(fn, lmul, layout, masked):
     The paired protocol never lets an m1 case call a _ZGV2 symbol or an m2 case
     call a _ZGV1 symbol; the prefix is derived from the case, not from a list.
     """
-    num = "1" if lmul == "m1" else "2"
+    num = {"m1": "1", "m2": "2", "m4": "4", "m8": "8"}[lmul]
     if layout == "auto":
         return f"_ZGV1Nxv_{fn}"
+    if fn in PAIRED_F32_FUNCTIONS:
+        # SEW=32: fixed lanes are 4/8/16/32 with the matching vbool masks.
+        fix = {"m1": 4, "m2": 8, "m4": 16, "m8": 32}[lmul]
+        suffix = (f"M{fix}" if layout == "fixed" else "Mx") if masked else (
+            f"N{fix}" if layout == "fixed" else "Nx")
+        return f"_ZGV{num}{suffix}v_{fn}"
     if lmul == "m1":
         plain = "N2" if layout == "fixed" else "Nx"
         masked_suffix = "M2" if layout == "fixed" else "Mx"
@@ -707,6 +755,19 @@ def pair_list(text, flag, *, minimum=1):
     return values
 
 
+def pair_lmuls(text):
+    """--lmuls: the LMULs of the binary32 VLA-unmasked cells, m1..m8."""
+    fields = [field.strip() for field in str(text).split(",")]
+    if not 1 <= len(fields) <= 4:
+        raise SystemExit("--lmuls: expected 1 to 4 values out of 1,2,4,8 (or m1..m8)")
+    names = [field if field.startswith("m") else f"m{field}" for field in fields]
+    if any(name not in ("m1", "m2", "m4", "m8") for name in names):
+        raise SystemExit("--lmuls: unknown LMUL; expected 1, 2, 4 or 8")
+    if len(set(names)) != len(names):
+        raise SystemExit("--lmuls: duplicate LMUL")
+    return names
+
+
 def pair_cases(functions, args):
     """Manifest registration in the same order as the target probe tables."""
     parts = args.only_case.replace(",", ";").split(";")
@@ -718,16 +779,16 @@ def pair_cases(functions, args):
     for fn in PAIRED_FUNCTIONS:
         if fn not in functions:
             continue
-        for lmul, layout, masked in PAIRED_CASE_DIMS:
+        for lmul, layout, masked in paired_case_dims(fn):
             if layout == "auto" and fn not in PAIRED_AUTO_FUNCTIONS:
                 continue
-            lanes = 2 if lmul == "m1" else 4
-            if layout in ("scalable", "auto"):
-                lanes *= args.vlen // 128
+            lanes = paired_lanes(fn, lmul, layout, args.vlen)
             suffix = "masked" if masked else "unmasked"
+            latency_only = (layout == "auto"
+                            or fn in PAIRED_LATENCY_ONLY_FUNCTIONS)
             cases.append(dict(case=f"{fn}|{lmul}|{layout}|{suffix}", function=fn,
                               lanes=lanes, probe=pair_case_name(lmul, layout, masked),
-                              modes=["latency"] if layout == "auto" else modes))
+                              modes=["latency"] if latency_only else modes))
     if args.calib:
         for probe in ("calib_reload", "calib_bridge", "calib_inject8",
                       "calib_inject16", "calib_inject32"):
@@ -755,17 +816,19 @@ def pair_audit_specs(fn, probes=None):
     frozen corpus and must not contain a bridge.
     """
     specs = {}
-    for lmul, layout, masked in PAIRED_CASE_DIMS:
+    for lmul, layout, masked in paired_case_dims(fn):
         name = pair_case_name(lmul, layout, masked)
         if probes is not None and name not in probes:
             continue
-        lmul_num = 1 if lmul == "m1" else 2
+        lmul_num = int(lmul[1])
         callee = pair_callee(fn, lmul, layout, masked)
         specs[f"probe_{fn}_{name}"] = dict(
             mode="latency_auto" if layout == "auto" else "latency",
             lmul=lmul_num, binary=(fn == "atan2"), masked=masked,
             callee=callee)
-        if layout == "auto":
+        if layout == "auto" or fn in PAIRED_LATENCY_ONLY_FUNCTIONS:
+            # No throughput twin is built for the latency-only families (the
+            # binary32 tables pass a null pointer for it).
             continue
         specs[f"probe_{fn}_{name}" + "_tput"] = dict(
             mode="tput", lmul=lmul_num, binary=(fn == "atan2"),
@@ -777,6 +840,8 @@ def pair_defaults(functions):
     """Per-function default N/batch (design table, not a measured optimum)."""
     if len(functions) == 1 and functions[0] == "atan2":
         return PAIRED_ATAN2_DEFAULT_N, "4"
+    if all(fn in PAIRED_F32_FUNCTIONS for fn in functions):
+        return PAIRED_F32_UNARY_DEFAULT_N, "8"
     if len(functions) == 1:
         return PAIRED_UNARY_DEFAULT_N, "8"
     # Several functions share one binary: measure the common N points plus one
@@ -786,7 +851,13 @@ def pair_defaults(functions):
 
 
 def validate_paired_header(path, info, *, function, modes):
-    """Check the frozen binary64 arrays and the exact-input bridge's domain."""
+    """Check the frozen arrays and the exact-input bridge's domain.
+
+    binary64 headers carry 16-hex-digit words, the binary32 headers carry
+    8-hex-digit words with a U suffix.  Both widths need finite seeds (r - r
+    must be +0.0) and a finite reference.
+    """
+    f32 = function in PAIRED_F32_FUNCTIONS
     binary = function == "atan2"
     # exp(709) 非常接近溢出；不把溢出邻域纳入 r-r 闭环。
     # 吞吐还会累加返回值：exp(687)*2**32 < DBL_MAX，保留舍入余量。
@@ -800,20 +871,41 @@ def validate_paired_header(path, info, *, function, modes):
         matches = re.findall(
             rf"\b{name}\s*\[\s*(DATA_COUNT|[0-9]+)\s*\]\s*=\s*\{{([^}}]*)\}}\s*;",
             text)
-        if name == "second_bits" and not binary and not matches:
+        if name == "second_bits" and not binary:
+            # The unary cases do not seed from a second operand.  The binary32
+            # corpus generator still emits the array, so a float header may
+            # carry it: check its shape/width and ignore the values.
+            if not matches:
+                continue
+            if not f32:
+                raise SystemExit(f"{path}: unexpected or missing {name} initializer")
+            size, values = matches[0]
+            fields = values.strip().removesuffix(",").split(",")
+            if (size not in {"DATA_COUNT", str(count)} or len(fields) != count or
+                    not all(re.fullmatch(r"\s*0x[0-9a-fA-F]{8}[uU]?\s*", f)
+                            for f in fields)):
+                raise SystemExit(f"{path}: malformed {name}; expected {count} "
+                                 "binary32 words")
             continue
-        if len(matches) != 1 or name == "second_bits" and not binary:
+        if len(matches) != 1:
             raise SystemExit(f"{path}: unexpected or missing {name} initializer")
         size, values = matches[0]
         fields = values.strip().removesuffix(",").split(",")
+        word_re = (r"\s*0x[0-9a-fA-F]{8}[uU]?\s*" if f32 else
+                   r"\s*0x[0-9a-fA-F]{16}(?:[uU](?:ll|LL))?\s*")
         if (size not in {"DATA_COUNT", str(count)} or len(fields) != count or
-                not all(re.fullmatch(r"\s*0x[0-9a-fA-F]{16}(?:[uU](?:ll|LL))?\s*", f)
-                        for f in fields)):
-            raise SystemExit(f"{path}: malformed {name}; expected {count} binary64 words")
+                not all(re.fullmatch(word_re, f) for f in fields)):
+            width = "binary32" if f32 else "binary64"
+            raise SystemExit(f"{path}: malformed {name}; expected {count} {width} words")
         for index, field in enumerate(fields):
-            word = int(field.strip()[2:18], 16)
-            exponent = (word >> 52) & 0x7ff
-            if exponent == 0x7ff or (name != "reference_bits" and exponent == 0):
+            word = int(re.match(r"\s*0x([0-9a-fA-F]+)", field).group(1), 16)
+            if f32:
+                exponent = (word >> 23) & 0xff
+                inf = 0xff
+            else:
+                exponent = (word >> 52) & 0x7ff
+                inf = 0x7ff
+            if exponent == inf or (name != "reference_bits" and exponent == 0):
                 raise SystemExit(f"{path}: {name}[{index}] violates finite normal seed / "
                                  "finite reference contract")
             if (function == "exp" and name == "input_bits" and
@@ -847,6 +939,9 @@ def build_paired(args):
         raise SystemExit("paired builds require --data-dir")
     if args.calib and (args.trace or args.modes == "tput"):
         raise SystemExit("--calib requires timed latency (or both modes)")
+    if args.trace and any(fn.strip() in PAIRED_F32_FUNCTIONS
+                          for fn in args.functions.split(",")):
+        raise SystemExit("--trace is not implemented for the binary32 probes")
     if not re.fullmatch(r"[A-Za-z0-9_.+-]+", args.candidate_id):
         raise SystemExit("--candidate-id: expected a nonempty protocol token")
 
@@ -867,6 +962,24 @@ def build_paired(args):
         functions = ["atan"] + functions
     if not functions:
         raise SystemExit("--functions is empty")
+
+    # --lmuls/--cells speak the frozen ABI vocabulary of the binary32 families
+    # (four VLA-unmasked cells).  They are shorthand for the --only-case names
+    # the rest of the builder works with.
+    if args.cells is not None or args.lmuls is not None:
+        if not all(fn in PAIRED_F32_FUNCTIONS for fn in functions):
+            raise SystemExit("--lmuls/--cells select binary32 VLA-unmasked cells; "
+                             "the binary64 families register their own grid")
+        requested = [f"{lmul}_scalable_unmasked"
+                     for lmul in pair_lmuls(args.lmuls)]
+        if args.cells is not None:
+            cells = [cell.strip() for cell in args.cells.split(",") if cell.strip()]
+            if cells != ["vla-nomask"]:
+                raise SystemExit("--cells: only vla-nomask exists for the binary32 "
+                                 "families (one vector argument, no vl)")
+        names = [name for name in args.only_case.replace(",", ";").split(";")
+                 if name.strip()] + requested
+        args.only_case = ";".join(dict.fromkeys(names))
 
     dn, db = pair_defaults(functions)
     ns = pair_list(dn if args.lengths == "auto" else args.lengths, "--lengths")
@@ -951,8 +1064,9 @@ def build_paired(args):
     snap = outdir / "source"
     paths = [LATENCY / f"paired_{fn}.c" for fn in functions]
     paths += [LATENCY / name for name in ("paired_main.c", "paired_protocol.h",
-                                           "paired_probe_impl.inc", "paired_bridge.h",
-                                           "paired_api.h")]
+                                           "paired_probe_impl.inc",
+                                           "paired_probe_f32.inc",
+                                           "paired_bridge.h", "paired_api.h")]
     if args.calib:
         paths.append(LATENCY / "paired_calib.c")
     paths += RUNTIME_SOURCES + [PAIR_TLS_LD, PAIR_TLS_ANCHOR, PAIR_ENTRY_RNE,
@@ -1014,6 +1128,8 @@ def build_paired(args):
     vlenb = vlen // 8
     scal_m1 = vlen // 64
     scal_m2 = vlen // 32
+    # SEW=32: one LMUL step doubles the lane count, so m1..m8 = vlen/32 .. vlen/4.
+    f32_m1, f32_m2, f32_m4, f32_m8 = vlen // 32, vlen // 16, vlen // 8, vlen // 4
     group_defs = [f"-DPAIRED_GROUP_{fn.upper()}" for fn in functions]
     if args.calib:
         group_defs.append("-DPAIRED_GROUP_CALIB")
@@ -1031,6 +1147,10 @@ def build_paired(args):
         f"-DPAIRED_MAX_N={data_count}",
         f"-DPAIRED_SCAL_M1_LANES={scal_m1}",
         f"-DPAIRED_SCAL_M2_LANES={scal_m2}",
+        f"-DPAIRED_F32_SCAL_M1_LANES={f32_m1}",
+        f"-DPAIRED_F32_SCAL_M2_LANES={f32_m2}",
+        f"-DPAIRED_F32_SCAL_M4_LANES={f32_m4}",
+        f"-DPAIRED_F32_SCAL_M8_LANES={f32_m8}",
         f'-DPAIRED_CANDIDATE="{args.candidate_id}"',
         f'-DPAIRED_LTO="{"on" if lto else "off"}"',
         f'-DPAIRED_ONLY_CASES="{only_cases}"',
@@ -1167,8 +1287,11 @@ def build_paired(args):
                 problems, notes = audit_probe_object(
                     sym, spec, items, start, end)
                 policy = "reloc"
+            # Name the resolved entry point: the coder-facing report then shows
+            # which _ZGV... symbol the probe actually measured.
             audit_lines.append(
-                f"{'FAIL' if problems else 'ok'} {sym} [{policy}]")
+                f"{'FAIL' if problems else 'ok'} {sym} "
+                f"[{spec['callee']}, {policy}]")
             for n in notes:
                 audit_lines.append(f"    . {n}")
             for pr in problems:
@@ -1213,6 +1336,9 @@ def build_paired(args):
                   "vlen": vlen, "vlenb": vlenb,
                   "scalable_lanes": {"m1": scal_m1, "m2": scal_m2},
                   "fixed_lanes": {"m1": 2, "m2": 4},
+                  "f32_scalable_lanes": {"m1": f32_m1, "m2": f32_m2,
+                                         "m4": f32_m4, "m8": f32_m8},
+                  "f32_fixed_lanes": {"m1": 4, "m2": 8, "m4": 16, "m8": 32},
                   "calib": bool(args.calib)},
         "toolchain": {
             "prefix": str(prefix),
@@ -1366,6 +1492,13 @@ def main(argv=None):
     ap.add_argument("--header-sha-file",
                     help="paired: sha256sum-style file pinning every frozen "
                          "data header; a mismatch fails the build")
+    ap.add_argument("--lmuls", default=None,
+                    help="paired binary32: comma-separated LMULs (m1,m2,m4,m8) of "
+                         "the VLA-unmasked cells to register; shorthand for the "
+                         "--only-case names")
+    ap.add_argument("--cells", default=None,
+                    help="paired binary32: interface cell set; only 'vla-nomask' "
+                         "exists (one vector argument, no vl)")
     ap.add_argument("--only-case", default="",
                     help="paired: comma/semicolon-separated ABI probe allow list, "
                          "e.g. m1_fixed_unmasked,m2_fixed_unmasked; applies to "

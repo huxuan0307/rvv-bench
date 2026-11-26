@@ -12,7 +12,8 @@ from types import SimpleNamespace
 # 脚本可从任意运行目录调用；复用构建器的 ABI 注册和语料检查。
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runner_common as common
-from build_latency import PAIRED_FUNCTIONS, pair_cases, validate_paired_header
+from build_latency import (PAIRED_F32_FUNCTIONS, PAIRED_FUNCTIONS, pair_cases,
+                           validate_paired_header)
 
 
 WINDOW_MIN = common.WINDOW_MIN
@@ -97,7 +98,14 @@ def frozen_seeds(path, info, ns, function, modes):
     def bits(name):
         init = re.search(rf'\b{name}\s*\[\s*(?:DATA_COUNT|[0-9]+)\s*\]'
                          r'\s*=\s*\{([^}]*)\}\s*;', text)[1]
-        return [int(v, 16) for v in re.findall(r'0x[0-9a-fA-F]{16}', init)]
+        # Frozen headers come in two word widths: binary64 headers use 16 hex
+        # digits (0x3ff0000000000000ULL) while binary32 headers use 8 hex
+        # digits plus a U suffix (0x41d0e73bU).  Only the literal spelling is
+        # relaxed here; the extracted integer values and the FNV seed
+        # computation below are unchanged.  validate_paired_header() has
+        # already enforced the exact word width and suffix for this function.
+        return [int(v, 16) for v in re.findall(
+            r'0x([0-9a-fA-F]{1,16})(?:[uU]?(?:[lL]{1,2})?)?', init)]
 
     limit = min(max(ns), count)
     unary = pair = 1469598103934665603
@@ -176,6 +184,14 @@ def _load_plan(manifest, headers):
             and knobs['fixed_lanes'] == {'m1': 2, 'm2': 4}
             and knobs['scalable_lanes'] == {'m1': vlen // 64, 'm2': vlen // 32},
             'VLEN 与 lane 配置不一致')
+    if any(fn in PAIRED_F32_FUNCTIONS for fn in functions):
+        # SEW=32 registers m1/m2/m4/m8 with 4/8/16/32 fixed lanes and the same
+        # counts scaled by VLEN/128 for the VLA cells.
+        require(knobs.get('f32_fixed_lanes') == {'m1': 4, 'm2': 8, 'm4': 16, 'm8': 32}
+                and knobs.get('f32_scalable_lanes') == {
+                    'm1': vlen // 32, 'm2': vlen // 16, 'm4': vlen // 8,
+                    'm8': vlen // 4},
+                'VLEN 与 binary32 lane 配置不一致')
     modes, calib = knobs['modes'], knobs['calib']
     require(modes in ('both', 'latency', 'tput') and type(calib) is bool
             and (not calib or 'atan' in functions and modes != 'tput'), 'mode/calib 无效')
