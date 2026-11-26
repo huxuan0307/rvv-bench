@@ -30,6 +30,30 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
 - 输出：`summary.csv`，每行 `mean_cycles_per_call`、`min_window_cycles`、`sample_cv`、`quality`、`gate`。
 - 正式档：同命令去掉 `--profile fast`（默认 full）或显式 `--profile full`，独立运行、独立登记。
 
+### 1.1 binary32 家族（cosf f32，`_ZGV{L}Nxv_cosf`）
+
+f32 家族走同一套 paired 协议，差别只在被登记的格子与 N：
+
+```sh
+S=<rvv-bench>/single/libmvec/script; DATA=冻结输入目录; OUT=带日期时间的新目录
+python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
+  --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
+  --dramsim3-ini "$DRAM_INI" --functions cosf \
+  --probes m1_scalable_unmasked,m2_scalable_unmasked,m4_scalable_unmasked,m8_scalable_unmasked \
+  --profile fast --lengths 512 --jobs 4 \
+  --math-archive <四格候选归档> --candidate-id <候选标识> \
+  --output "$OUT" --timeout 24h
+```
+
+- 只登记 VLA-nomask 四格（m1/m2/m4/m8）：cosf 的冻结 ABI 与候选归档只有 `_ZGV{L}Nxv_cosf`
+  （fixed 仅 m1/m2、没有 masked 入口），其它格建不出镜像。要一次看清四格入口，
+  用构建器自带的选择器：`build_latency.py … --protocol paired --functions cosf --lmuls 1,2,4,8 --cells vla-nomask`。
+- `--lengths` 不能沿用 f64 的 128：SEW=32 时 m8 是 32 lane，N=128 只有 4 calls/趟，
+  `--timing-repeat` 撞 64 上限、窗口到不了 20,000 周期（`PAIR_WARN window_too_short`）。
+  512 是四格都能自动定 R 的取值（m1 R=2 … m8 R=6）。
+- 实测快档：四格并行 **5 分 50 秒**（建镜像 2 秒 + NEMU 预检 <1 秒 + GSIM 338 秒 + 解析 1 秒），
+  周期/调用 m1 163.34 / m2 177.18 / m4 283.80 / m8 405.63，CV ≤0.1%，门限全 ok。
+
 ## 2. 吞吐（库态 A/B，`script/iterate_throughput.py`）
 
 正式协议：每个 `(函数, 模式)` 单独建镜像 → NEMU 预检 → 分片 GSIM → 汇总；十轮中前 3 轮预热、后 7 轮 steady，周期/元素 = 稳态 S 轮平均窗口周期 ÷ R ÷ (N·K)（S=7，即 sum(稳态窗 cycle) ÷ S ÷ R ÷ (N·K)）。

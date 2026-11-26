@@ -80,7 +80,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help='逗号分隔的函数名（配对支持的函数）')
     ap.add_argument('--probes', default='m1_scalable_unmasked,m1_auto',
                     help='逗号分隔的探针名；可用 m1_auto 表示自动向量化链')
+    ap.add_argument('--math-archive', default=None,
+                    help='把该静态库作为被测向量归档链接进来（默认用安装前缀里的 '
+                         'libmvec.a）；清单会记录它的 sha256')
+    ap.add_argument('--candidate-id', default='installed-baseline',
+                    help='被测候选标识，写进清单与协议头')
     ap.add_argument('--profile', choices=sorted(PROFILES), default='fast')
+    ap.add_argument('--lengths', default=None,
+                    help='覆盖档位里的 N（逗号分隔）；binary32 高 LMUL 需要更大的 '
+                         'N 才能把 K=1 窗口填到 20,000 周期以上')
     ap.add_argument('--jobs', type=int, default=4, help='并行单元数（默认 4）')
     ap.add_argument('--output', required=True,
                     help='输出目录（必须不存在；建议带日期时间）')
@@ -93,12 +101,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
-def profile_flags(profile: str) -> list[str]:
+def profile_flags(profile: str, lengths: str | None = None) -> list[str]:
     spec = PROFILES[profile]
     return ['--rounds', str(spec['rounds']), '--paired-k', spec['k'],
             '--streams', spec['streams'],
             '--timing-repeat', spec['timing_repeat'],
-            '--lengths', spec['lengths'], '--batches', spec['batches']]
+            '--lengths', lengths or spec['lengths'],
+            '--batches', spec['batches']]
 
 
 def build_image(args, out: Path, function: str, probe: str) -> dict:
@@ -115,9 +124,12 @@ def build_image(args, out: Path, function: str, probe: str) -> dict:
             '--vlen', '128',
             '--serial', '1',
             '--tag', f'{function}-{probe}',
-            *profile_flags(args.profile)]
+            *profile_flags(args.profile, args.lengths)]
     if args.header_sha_file:
         argv += ['--header-sha-file', args.header_sha_file]
+    if args.math_archive:
+        argv += ['--math-archive', args.math_archive]
+    argv += ['--candidate-id', args.candidate_id]
     # 配对构建默认开 LTO；保持与已验收测量一致。
     argv.append('--lto')
     run(argv, out / 'log' / f'{function}-{probe}-build', 'build')
