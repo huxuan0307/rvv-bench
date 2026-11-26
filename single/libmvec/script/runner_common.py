@@ -449,8 +449,10 @@ def expected_plan(entry, suite, name):
         if profile not in ('full', 'format-smoke', 'n16', 'n16-trim', 'grid'):
             raise ManifestError(f'{name}: unknown profile {profile!r}')
         modes = expected.get('modes')
-        if (profile == 'grid' and function in ('sin', 'exp') and expected.get('wire_format') == 'csv3'
-                and isinstance(modes, list) and len(modes) == 1 and modes[0] in MODES_AUTO_LMUL48):
+        if (profile == 'grid' and isinstance(modes, list) and len(modes) == 1
+                and modes[0] in (MODES + MODES_LMUL48 + MODES_AUTO_LMUL48)):
+            # Fast iteration builds one image per (function, mode); any legal
+            # mode is a valid single-mode plan, not only the sin/exp LMUL4/8 pair.
             wanted_modes = tuple(modes)
         elif profile == 'n16-trim':
             wanted_modes = N16_TRIM_MODES

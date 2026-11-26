@@ -76,7 +76,10 @@ def main():
     parser.add_argument('--lto',action='store_true',help='enable LTO in benchmark translation units and final link')
     parser.add_argument('--direct-interface',choices=['nx','array'],default='nx',
                         help='direct kernels call Nx vector ABI (default) or array ABI')
-    parser.add_argument('--split-modes',action='store_true',help='one image per sin/exp grid mode (LTO, installed Nx ABI)')
+    parser.add_argument('--split-modes',action='store_true',
+                        help='one image per (function, grid mode); cells are independent and only '
+                             'built when the archive defines that cell symbol (--case cosf also '
+                             'accepts --math-archive)')
     parser.add_argument('--modes',type=lambda s:[m.strip() for m in s.split(',') if m.strip()],
                         help='with --split-modes: build only these measurement modes')
     parser.add_argument('--max-lmul',choices=['2','8'],default='8',
@@ -86,6 +89,15 @@ def main():
                              'not a workload dimension (K stays the call count)')
     a=parser.parse_args(); prefix=a.prefix.resolve(); data_dir=a.data_dir.resolve()
     if not prefix.is_dir() or not data_dir.is_dir(): parser.error('prefix and data-dir must be directories')
+    if a.modes and not a.split_modes: parser.error('--modes requires --split-modes')
+    if a.split_modes and (set(a.case)-set(FUNCS) or a.profile!='grid' or not a.lto or a.direct_interface!='nx'):
+        parser.error('--split-modes requires frozen corpus functions, grid, LTO and the Nx ABI')
+    # --math-archive + --split-modes is only released for the cosf candidate
+    # chain: one archive per (candidate, cell), so the split image must link a
+    # replacement archive instead of the installed libmvec.  sin/exp keep the
+    # installed-library-only rule; every other function keeps it too.
+    if a.split_modes and a.math_archive and set(a.case)!={'cosf'}:
+        parser.error('--math-archive with --split-modes is restricted to --case cosf')
     if a.math_archive:
         a.math_archive=a.math_archive.resolve()
         if not a.math_archive.is_file(): parser.error('math archive does not exist')
@@ -96,9 +108,6 @@ def main():
     if len(set(a.case))!=len(a.case): parser.error('duplicate --case')
     if a.profile=='grid' and (not a.lengths or not a.batches): parser.error('grid needs --lengths and --batches')
     if a.profile!='grid' and (a.lengths or a.batches): parser.error('--lengths and --batches require --profile grid')
-    if a.modes and not a.split_modes: parser.error('--modes requires --split-modes')
-    if a.split_modes and (set(a.case)-{'sin','exp'} or a.profile!='grid' or not a.lto or a.direct_interface!='nx' or a.math_archive):
-        parser.error('--split-modes requires sin/exp, grid, LTO and the installed Nx ABI')
     if not 1<=a.timing_repeat<=64: parser.error('--timing-repeat must be in [1,64]')
     for f in a.case:
         if f not in ('abi-public','float3-unit') and not (data_dir/(f+'.h')).is_file():
@@ -173,8 +182,17 @@ def main():
         if missing: raise RuntimeError(f'array interface symbols missing from {archive}: {", ".join(missing)}')
     macros=run([cc,*target,'-dM','-E','-x','c','/dev/null'],'compiler-macros')
     compiler_lmul48='__riscv_simd_math_abi_v1_lmul8' in macros
+    def nx_symbol(function, mode):
+        """The one Nx entry a direct_mN/auto_mN image of ``mode`` may call."""
+        kind='vv' if function in BINARY_FUNCS else 'v'
+        return f'_ZGV{mode[-1]}Nx{kind}_{function}'
     def extended_modes(function):
-        """Append direct_m4/m8 (and auto_m4/m8) only when they exist."""
+        """Append direct_m4/m8 (and auto_m4/m8) only when they exist.
+
+        Whole-matrix images keep the paired m4/m8 rule (both entries or
+        neither) so the six/eight/ten-column layouts stay in sync with the
+        manifest contract.
+        """
         if a.max_lmul == '2':
             return list(MODES)
         kind='vv' if function in BINARY_FUNCS else 'v'
@@ -183,6 +201,26 @@ def main():
         modes=MODES+(MODES_LMUL48 if have else [])
         if have and compiler_lmul48: modes=modes+MODES_AUTO_LMUL48
         return list(modes)
+    def split_modes(function):
+        """Per-cell availability for --split-modes images.
+
+        A split image contains exactly one measurement mode, so each direct_mN
+        cell is independent: it exists iff the archive defines that cell's own
+        ``_ZGV{N}Nx`` entry.  An archive that only exports m4 still builds
+        direct_m4, and asking for a cell the archive does not define is an
+        error naming the missing symbol rather than a silently dropped column.
+        """
+        if a.max_lmul == '2':
+            return list(MODES)
+        modes=['scalar_strict','scalar_fast','auto_m1','auto_m2']
+        for lmul in (1,2,4,8):
+            name='direct_m'+str(lmul)
+            if nx_symbol(function,name) in public_symbols: modes.append(name)
+        if compiler_lmul48:
+            for lmul in (4,8):
+                name='auto_m'+str(lmul)
+                if nx_symbol(function,name) in public_symbols: modes.append(name)
+        return modes
     version=run([cc,'--version'],'compiler-version').splitlines()[0]
     oracle={'kind':'explicit shared frozen headers','functions':{f:identity(data_dir/(f+'.h')) for f in selected if f not in ('abi-public','float3-unit')}}
     # 只冻结构建与 trace 实际复用的输入：吞吐/运行/ABI 源码与头、trace 源码、
@@ -229,13 +267,28 @@ def main():
     save()
     jobs=[]
     for f in selected:
-        available=MODES if f in ('abi-public','float3-unit') else extended_modes(f)
+        available=(MODES if f in ('abi-public','float3-unit') else
+                   (split_modes(f) if a.split_modes else extended_modes(f)))
         if a.split_modes:
             selected_modes=available
             if a.modes:
-                unknown=[m for m in a.modes if m not in available]
-                if unknown: raise RuntimeError('unknown measurement modes: '+', '.join(unknown))
+                missing=[m for m in a.modes if m not in available]
+                if missing:
+                    details=[]
+                    for mode in missing:
+                        if mode.startswith(('direct','auto')):
+                            details.append(f'{mode}: archive {archive} has no defined symbol {nx_symbol(f,mode)}')
+                        else:
+                            details.append(f'{mode}: not a measurement mode of {f} on this archive')
+                    raise RuntimeError('requested mode(s) unavailable: '+'; '.join(details))
                 selected_modes=[m for m in available if m in a.modes]
+            else:
+                universe=list(MODES)+['direct_m4','direct_m8','auto_m4','auto_m8']
+                skipped=[m for m in universe if m not in available]
+                if skipped:
+                    print('NOTE: split cells without an archive symbol are not built: '
+                          +', '.join(f'{m} (needs {nx_symbol(f,m)})' for m in skipped),
+                          file=sys.stderr,flush=True)
             jobs.extend((f,[mode],mode) for mode in selected_modes)
         else:
             jobs.append((f,available,None))
@@ -382,6 +435,16 @@ def main():
                 calls=re.findall(r'\b(?:jal|j)\s+[^\n]*<'+sym+r'>',linked_disassembly)
                 if not calls: raise RuntimeError(f'{split_mode}: missing final math call {sym}')
                 entry['linked_mode_call_sites']=len(calls)
+                # One cell per image: a direct_mN split image must not reach a
+                # different LMUL's entry, so the measured kernel cannot silently
+                # be the m1 build again after an archive mix-up.
+                if split_mode.startswith('direct'):
+                    others=[direct_symbol(f,'direct_m'+str(n),'nx') for n in (1,2,4,8)
+                            if 'direct_m'+str(n)!=split_mode]
+                    stray=[s for s in others
+                           if re.search(r'\b(?:jal|j)\s+[^\n]*<'+re.escape(s)+r'>',linked_disassembly)]
+                    if stray: raise RuntimeError(f'{split_mode}: final image also calls {", ".join(stray)}')
+                    entry['linked_cell_symbol']=sym
             elif a.lto and f not in ('abi-public','float3-unit'):
                 # Record the real final-code result, including clones/internalization.
                 nx_symbols=[f'_ZGV{i}Nx'+('vv' if binary_arg else 'v')+'_'+f for i in (1,2)]

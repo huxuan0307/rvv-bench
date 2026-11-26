@@ -88,8 +88,8 @@ def _plan(manifest_case, expected):
         raise ValueError('format-smoke supports only log')
     modes, controls, mode_header = mode_table(profile, expected.get('modes'))
     split = len(modes) == 1
-    if split and (function not in ('sin', 'exp') or expected.get('wire_format') != 'csv3'):
-        raise ValueError('single-mode grids require sin/exp and csv3')
+    if split and expected.get('wire_format') != 'csv3':
+        raise ValueError('single-mode grids require csv3')
     if name != f'perf-{function}' + ('-' + modes[0] if split else ''):
         raise ValueError('manifest case name does not match function/mode')
     for key, wanted in (('modes', modes), ('calibration_modes', controls)):
