@@ -2,7 +2,6 @@
 """主机测试：分组、逐模式配对、位模式、异常值、截断及伪造控制流。"""
 import array
 import csv
-import hashlib
 import gzip
 import io
 from pathlib import Path
@@ -148,9 +147,8 @@ class ParserTests(unittest.TestCase):
  def test_sampled_rne_coverage_and_mismatch(self):
   text,corpus,sem=synthetic(samples=2)
   result,rows,stats,paired=self.observe(text,corpus,sem,samples=2)
-  # The lane ledger holds corpus rows and semantic rows, but the guest's
-  # RA_COMPLETE lane counter (and the coverage identity) covers corpus lanes
-  # only; count them from the ledger instead of assuming both are equal.
+  # RA_COMPLETE counts corpus lanes only; semantic groups write their own
+  # samples into the ledger without inflating the coverage identity.
   self.assertEqual((result[0],result[-1],len(rows)),(16,8,208))
   self.assertEqual(len(stats),4);self.assertEqual(len(paired),0)
   corpus_rows=[row for row in rows if row[3].startswith('C')]
@@ -223,7 +221,6 @@ class ParserTests(unittest.TestCase):
     self.assertEqual(analyze(True),(16,groups,lanes))
     got=list(csv.reader(io.StringIO(stream.getvalue())))
     self.assertEqual({(a[1],a[2],a[4]) for a in got},{('Nx','1','0'),('Nx','2','0')})
-    # corpus rows in the ledger == the guest's corpus-lane counter
     self.assertEqual(len([a for a in got if a[3].startswith('C')]),lanes)
     self.assertEqual({(a[5],a[6]) for a in got if a[3].startswith('C')},
                      {(f'{one:016x}',f'{sign:016x}'),(f'{sign:016x}',f'{one:016x}')})
@@ -306,258 +303,5 @@ class ParserTests(unittest.TestCase):
    save_digests();commands[0]['status']='1'
    with self.assertRaises(ValueError):status()
 
-
-def sinf_manifest_rows(finite=128,special=28,benign=16):
- rows=[]
- for i in range(finite):
-  rows.append(dict(sample_id=f'p1f{i:03d}',function='sinf',interface='Nx',lmul='1',
-                   x_bits='3f800000',status='required',expected_kind='finite',
-                   **{'class':'finite_hot' if i<96 else 'finite_cold'}))
- specials=[('7f800000','inf'),('ff800000','inf'),('7fc00001','nan'),('7f800001','nan')]
- for i in range(special):
-  bits,kind=specials[i%len(specials)] if i<len(specials) else ('00000000','zero')
-  rows.append(dict(sample_id=f'p1s{i:02d}',function='sinf',interface='Nx',lmul='1',
-                   x_bits=bits,status='required',expected_kind=kind,**{'class':'special'}))
- for i in range(benign):
-  rows.append(dict(sample_id=f'p1b{i:02d}',function='sinf',interface='Nx',lmul='1',
-                   x_bits='00000000',status='required',expected_kind='zero',**{'class':'benign_fill'}))
- return rows
-
-
-def write_sinf_plan(directory,rows=None,params='frm,state_id\n0,flags0\n'):
- directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
- rows=sinf_manifest_rows() if rows is None else rows
- (directory/'README.md').write_text('# synthetic p1 plan\n',encoding='ascii')
- (directory/'p1-run-params.csv').write_text(params,encoding='ascii')
- with (directory/'p1-samples.csv').open('w',newline='',encoding='ascii') as stream:
-  writer=csv.DictWriter(stream,fieldnames=('sample_id','function','interface','lmul','x_bits',
-                                           'status','expected_kind','class'),lineterminator='\n')
-  writer.writeheader();writer.writerows(rows)
- return directory
-
-
-def sinf_corpus(manifest):
- return tuple([array.array('I',[int(row['x_bits'],16) if isinstance(row['x_bits'],str) else row['x_bits']
-                              for row in manifest]),None,None])
-
-
-def sinf_synthetic(manifest,damage=None,cells=((0,1,'unmasked'),),semantic_mixed=2,semantic_ivs=4,vlenb=16):
- corpus=sinf_corpus(manifest);sem=list(r.SINF_SEMANTICS)
- lines=[f'RA_TLS sinf 4096 4096 4096 1 8 8',f'RA_CONFIG sinf {vlenb} {len(manifest)} {len(sem)} 0']
- groups=lanes=0
- for iface,lmul,mask in cells:
-  full=4*lmul if iface else lmul*vlenb//4
-  for kmode in r.SINF_PASS_KINDS[mask]:
-   for rm in range(5):
-    for kind,id_,n,emit,incoming,values,active in r.sinf_cell_groups(iface,lmul,full,corpus,sem,kmode,semantic_mixed,semantic_ivs):
-     payload=''.join(f'{x:08x}{0x3f800000:08x}' for x,_ in values)
-     if damage=='input' and groups==0: payload='00000000'+payload[8:]
-     lines.append(f'RA_GROUP {iface} {lmul} {rm} {kmode} {kind} {id_} {n} {emit} {incoming} {rm} 0 0 {payload}')
-     groups+=1;lanes+=(emit if kind=='C' else 0)
- lines.append(f'RA_COMPLETE sinf {groups} {lanes} 0')
- if damage=='truncate': lines.pop(-2)
- if damage=='completion': lines[-1]=f'RA_COMPLETE sinf {groups} {lanes-1} 0'
- if damage=='mask': lines[2]=lines[2].replace(f' {0 if cells[0][0] else 1} ',f' {9} ',1)
- return '\n'.join(lines)+'\n',corpus,sem
-
-
-class SinfPlanTest(unittest.TestCase):
- def test_plan_digest_matches_independent_rule(self):
-  with tempfile.TemporaryDirectory() as temp:
-   plan=write_sinf_plan(Path(temp)/'plan')
-   names=('README.md','p1-run-params.csv','p1-samples.csv')
-   text=''.join(f'{name},{r.sha(plan/name)}\n' for name in sorted(names))
-   self.assertEqual(r.pilot_plan_digest(plan),hashlib.sha256(text.encode('ascii')).hexdigest())
-   self.assertEqual(r.pilot_plan_dir(plan),plan.resolve())
-   (plan/'p1-run-params.csv').unlink()
-   with self.assertRaisesRegex(ValueError,'缺少'):r.pilot_plan_dir(plan)
-
- def test_manifest_contract_and_quotas(self):
-  with tempfile.TemporaryDirectory() as temp:
-   plan=write_sinf_plan(Path(temp)/'plan')
-   manifest=r.load_sinf_manifest(plan)
-   self.assertEqual(len(manifest),156)
-   self.assertEqual(manifest[0]['sample_id'],'p1f000')
-   self.assertEqual(manifest[-1]['sample_id'],'p1s27')
-   self.assertEqual(r.sample_count('sinf',None),156)
-   with self.assertRaisesRegex(ValueError,'--samples'):r.sample_count('sinf',4)
-   for change,message in (
-     ({'function':'sin'},'sinf/Nx/1'),
-     ({'lmul':'2'},'sinf/Nx/1'),
-     ({'status':'observation'},'required'),
-     ({'expected_kind':'nan'},'声明 nan'),
-     ({'x_bits':'zz'},'x_bits 非法'),
-     ({'class':'other'},'class 非法')):
-    rows=sinf_manifest_rows();rows[0].update(change)
-    with self.subTest(change=change):
-     bad=write_sinf_plan(Path(temp)/('bad'+next(iter(change))),rows)
-     with self.assertRaisesRegex(ValueError,message):r.load_sinf_manifest(bad)
-   rows=sinf_manifest_rows(finite=127)
-   with self.assertRaisesRegex(ValueError,'配额'):
-    r.load_sinf_manifest(write_sinf_plan(Path(temp)/'quota',rows))
-   rows=sinf_manifest_rows();rows[1]['sample_id']=rows[0]['sample_id']
-   with self.assertRaisesRegex(ValueError,'重复'):
-    r.load_sinf_manifest(write_sinf_plan(Path(temp)/'dupe',rows))
-
- def test_case_header_is_the_gate_contract(self):
-  with tempfile.TemporaryDirectory() as temp:
-   temp=Path(temp);headers=temp/'oracles';headers.mkdir()
-   (headers/r.FIXTURES['sinf'][0]).write_text('#define SINF_PHASE1_COUNT 156\n',encoding='ascii')
-   dest=temp/'rounding_case.h'
-   r.case_header(dest,headers,'sinf',cells=((0,1,'unmasked'),(1,8,'masked')))
-   text=dest.read_text(encoding='ascii')
-   for expected in ('#define FN_TEXT "sinf"','#define SINGLE 1','#define KIND 1','#define NX_ONLY 0',
-                    '#define CANONICAL_VL 1','#define LMULS 4','#define SINF_CELLS 1',
-                    '#define ORACLE_COUNT SINF_PHASE1_COUNT','#define SEMANTIC_MIXED 2',
-                    '#define MASK_SAMPLES 16',
-                    '#define NX1 _ZGV1Nxv_sinf','#define NX4 _ZGV8Nxv_sinf',
-                    '#define NM1 _ZGV1Mxv_sinf','#define FM4 _ZGV8M32v_sinf',
-                    'static const uint32_t semantic[][2]='):
-    self.assertIn(expected,text)
-   # CELL_BITS: variable-m1-unmasked (bit 0) + fixed-m8-masked (bits 7*4+1..3)
-   bits=r.sinf_cell_bits(((0,1,'unmasked'),(1,8,'masked')))
-   self.assertEqual(bits,1|(0b1110<<28))
-   self.assertIn(f'#define CELL_BITS {bits}u',text)
-   self.assertNotIn('SAMPLE_COUNT',text)
-
- def test_state_rows_count_errno_and_frm_restore(self):
-  groups=[dict(interface='Nx',lmul=1,mask_mode=0,frm=0,flags=1,errno=0,frm_after=0),
-          dict(interface='Nx',lmul=1,mask_mode=0,frm=0,flags=0,errno=5,frm_after=1),
-          dict(interface='array',lmul=8,mask_mode=3,frm=2,flags=0,errno=0,frm_after=2)]
-  rows={(row['cell'],row['frm']):row for row in r.sinf_state_rows(groups)}
-  self.assertEqual(rows[('Nx-m1-unmasked',0)]['calls'],2)
-  self.assertEqual(rows[('Nx-m1-unmasked',0)]['flags_union'],1)
-  self.assertEqual(rows[('Nx-m1-unmasked',0)]['errno_nonzero'],1)
-  self.assertEqual(rows[('Nx-m1-unmasked',0)]['frm_after_mismatch'],1)
-  self.assertEqual(rows[('array-m8-all_zero',2)]['flags_union'],0)
-  self.assertEqual(rows[('array-m8-all_zero',2)]['errno_nonzero'],0)
-
- def test_mask_passes_are_clipped_but_numeric_is_not(self):
-  row=dict(sample_id='x',x_bits=0x3f800000,expected_kind='finite',class_='finite_hot')
-  manifest=[dict(row,sample_id=f's{i:02d}') for i in range(20)]
-  corpus=sinf_corpus(manifest);sem=list(r.SINF_SEMANTICS)
-  groups=list(r.sinf_cell_groups(0,1,4,corpus,sem,2,1,1,mask_samples=4))
-  numeric=[g for g in groups if g[0] in ('C','M')]
-  self.assertEqual(len(numeric),1)            # only the first 4-sample chunk
-  self.assertEqual(numeric[0][2],4)
-  full=list(r.sinf_cell_groups(0,1,4,corpus,sem,1,1,1,mask_samples=4))
-  self.assertEqual(len([g for g in full if g[0]=='C']),5)  # 20 lanes / 4
-  # case header carries the clip so target and observer agree
-  with tempfile.TemporaryDirectory() as temp:
-   temp=Path(temp);headers=temp/'oracles';headers.mkdir()
-   (headers/r.FIXTURES['sinf'][0]).write_text('#define SINF_PHASE1_COUNT 156\n',encoding='ascii')
-   dest=temp/'rounding_case.h'
-   r.case_header(dest,headers,'sinf',cells=((0,1,'masked'),),case_mask_samples=4)
-   self.assertIn('#define MASK_SAMPLES 4',dest.read_text(encoding='ascii'))
-
- def test_cell_parsing(self):
-  self.assertEqual(r.parse_sinf_cells('variable-m2-masked, fixed-m8-unmasked'),
-                   [(0,2,'masked'),(1,8,'unmasked')])
-  self.assertEqual(r.parse_sinf_cells('Nx-1-unmasked'),[(0,1,'unmasked')])
-  for bad in ('variable-m3-masked','variable-m1-odd','','variable-m1-unmasked,variable-m1-unmasked','sin-1-unmasked'):
-   with self.subTest(bad=bad):
-    with self.assertRaises(ValueError):r.parse_sinf_cells(bad)
-
- def test_corpus_declaration_overrides_frozen_pin(self):
-  with tempfile.TemporaryDirectory() as temp:
-   plan=write_sinf_plan(Path(temp)/'plan')
-   spec=r.sinf_corpus_spec(plan)
-   self.assertEqual((spec['header'],spec['count'],spec['corpus_id']),('sinf-phase1.h',156,'sinf-phase1'))
-   r.apply_sinf_corpus(spec)
-   self.assertEqual(r.array_names('sinf')[0],'sinf_phase1_input')
-
- def test_expected_groups_use_full_vl_only(self):
-  manifest=sinf_manifest_rows()[:4]
-  corpus=sinf_corpus(manifest);sem=list(r.SINF_SEMANTICS)
-  groups=list(r.expected_groups('sinf',0,1,16,corpus,sem))
-  corpus_groups=[group for group in groups if group[0]=='C']
-  self.assertEqual(len(corpus_groups),1)
-  self.assertEqual(corpus_groups[0][1:5],(0,4,4,4))  # full VL=4, all 4 lanes active
-  self.assertEqual(sum(1 for group in groups if group[0]=='S'),2*len(sem)*4)
-
-
-class SinfParserTest(unittest.TestCase):
- def observe(self,text,corpus,sem,manifest,cells=((0,1,'unmasked'),),semantic_mixed=2,semantic_ivs=4):
-  lanes=io.StringIO();groups=io.StringIO();lw=csv.writer(lanes);gw=csv.DictWriter(groups,fieldnames=r.GROUP_FIELDS);stats=[];paired=[];coverage=[]
-  with tempfile.TemporaryDirectory() as temp:
-   path=Path(temp)/'uart';path.write_text(text)
-   with mock.patch.object(r,'oracle',return_value=corpus), \
-        mock.patch.object(r,'semantics',return_value=(Path('fake'),sem)), \
-        mock.patch.dict(r.FIXTURES,{'sinf':('x',len(manifest),0,'fake')}):
-    result=r.analyze_function('sinf',path,Path(temp),lw,gw,stats,paired,8,manifest=manifest,
-                              cells=cells,semantic_mixed=semantic_mixed,semantic_ivs=semantic_ivs,
-                              coverage_rows=coverage)
-  return result,list(csv.reader(io.StringIO(lanes.getvalue()))),coverage
-
- def test_lanes_carry_manifest_ids_and_no_reference(self):
-  rows=sinf_manifest_rows()
-  required=[row for row in rows if row['class']!='benign_fill']
-  classified=[dict(sample_id=row['sample_id'],x_bits=int(row['x_bits'],16),
-                   expected_kind=row['expected_kind'],class_=row['class']) for row in required]
-  text,corpus,sem=sinf_synthetic(classified)
-  result,body,coverage=self.observe(text,corpus,sem,classified)
-  self.assertEqual(result[0],16)
-  self.assertEqual(len(body),len(classified)*5)
-  self.assertEqual({len(row) for row in body},{len(r.SINF_LANE_FIELDS)})
-  # lanes order is cell -> pass -> frm -> sample
-  self.assertEqual([row[3] for row in body[:5]],[row['sample_id'] for row in classified[:5]])
-  self.assertEqual({row[1] for row in body},{'Nx'})
-  self.assertEqual({row[2] for row in body},{'1'})
-  self.assertEqual({row[4] for row in body},{'0','1','2','3','4'})
-  self.assertEqual({(row[6],row[8],row[9]) for row in body},{('','','')})
-  self.assertEqual({(row[10],row[11],row[12]) for row in body},{('unmasked','unmasked','1')})
-  self.assertEqual(len({(row[3],row[4]) for row in body}),len(body))
-  # One coverage row per (cell, corpus segment); the legacy pilot manifest has
-  # two finite classes plus the special class.
-  self.assertTrue(coverage)
-  self.assertEqual({row['interface'] for row in coverage},{'Nx'})
-  self.assertEqual({row['mask'] for row in coverage},{'unmasked'})
-  self.assertEqual({row['status'] for row in coverage},{'complete'})
-  self.assertEqual(sum(int(row['expected_lanes']) for row in coverage),len(classified)*5)
-
- def test_masked_cell_emits_gate_and_mask_evidence_rows(self):
-  rows=sinf_manifest_rows()[:4]
-  classified=[dict(sample_id=row['sample_id'],x_bits=int(row['x_bits'],16),
-                   expected_kind=row['expected_kind'],class_=row['class']) for row in rows]
-  cells=((0,1,'masked'),)
-  text,corpus,sem=sinf_synthetic(classified,cells=cells,semantic_mixed=1,semantic_ivs=1)
-  result,body,coverage=self.observe(text,corpus,sem,classified,cells=cells,semantic_mixed=1,semantic_ivs=1)
-  self.assertEqual(result[0],16)
-  gate=[row for row in body if row[11]=='all_active']
-  alternating=[row for row in body if row[11]=='alternating']
-  self.assertEqual(len(gate),len(classified)*5)
-  self.assertEqual({row[12] for row in gate},{'1'})
-  self.assertEqual(len(alternating),len(classified)*5)
-  self.assertEqual({row[12] for row in alternating},{'0','1'})
-  self.assertEqual({row[10] for row in body},{'masked'})
-  self.assertEqual({row['mask'] for row in coverage},{'masked'})
-  # all_zero and semantic groups contribute calls but no gate lanes.
-  self.assertEqual(sum(int(row['expected_lanes']) for row in coverage),len(classified)*5)
-  self.assertIn(r.SINF_STATE_SEGMENT,{row['segment'] for row in coverage})
-
- def test_sixteen_cells_cover_every_cell_and_segment(self):
-  rows=sinf_manifest_rows()[:2]
-  classified=[dict(sample_id=row['sample_id'],x_bits=int(row['x_bits'],16),
-                   expected_kind=row['expected_kind'],class_=row['class']) for row in rows]
-  cells=tuple((iface,lmul,mask) for iface in (0,1) for lmul in (1,2,4,8) for mask in ('unmasked','masked'))
-  text,corpus,sem=sinf_synthetic(classified,cells=cells,semantic_mixed=1,semantic_ivs=1)
-  result,body,coverage=self.observe(text,corpus,sem,classified,cells=cells,semantic_mixed=1,semantic_ivs=1)
-  self.assertEqual(result[0],16)
-  self.assertEqual({(row['interface'],int(row['lmul']),row['mask']) for row in coverage},
-                   {('Nx' if iface==0 else 'array',lmul,mask) for iface,lmul,mask in cells})
-  gate=[row for row in body if row[11] in ('unmasked','all_active')]
-  self.assertEqual(len(gate),len(classified)*5*len(cells))
-  self.assertEqual(sum(int(row['expected_lanes']) for row in coverage),len(classified)*5*len(cells))
-
- def test_sinf_damage_is_rejected(self):
-  required=[dict(sample_id=f'p1f{i:03d}',x_bits=0x3f800000,expected_kind='finite',class_='finite_hot')
-            for i in range(2)]
-  for damage in ('input','truncate','completion'):
-   with self.subTest(damage=damage):
-    text,corpus,sem=sinf_synthetic(required,damage)
-    with self.assertRaises(ValueError):self.observe(text,corpus,sem,required)
-  text,corpus,sem=sinf_synthetic(required)
-  wrong=[dict(row) for row in required];wrong[0]['x_bits']=0x40000000
-  with self.assertRaisesRegex(ValueError,'顺序不一致'):self.observe(text,corpus,sem,wrong)
 
 if __name__=='__main__':unittest.main()

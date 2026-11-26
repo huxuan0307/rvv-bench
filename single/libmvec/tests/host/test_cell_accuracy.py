@@ -358,6 +358,94 @@ class JudgeLedgerTests(unittest.TestCase):
             self.load(self.record(max_instr='5', guest_instructions='9'))
 
 
+class JudgeStateTests(unittest.TestCase):
+    """frm/errno/flags are gated per value class; an entering vl of 0 is separate."""
+
+    SEMANTICS = ((0x7F800000, 0), (0xFF800000, 0), (0x7FC00000, 0),
+                 (0x7F800001, 0), (0x3F800000, 0))
+
+    def expect(self, bits):
+        return m.cell_semantic_expect(bits)
+
+    def test_expected_flags_and_errno_follow_the_c_contract(self):
+        # cos(+-Inf) is a domain error: NV and EDOM. A signaling NaN raises NV
+        # without EDOM, a quiet NaN and every finite input raise nothing.
+        self.assertEqual(self.expect(0x7F800000), (True, True))
+        self.assertEqual(self.expect(0xFF800000), (True, True))
+        self.assertEqual(self.expect(0x7F800001), (True, False))
+        self.assertEqual(self.expect(0x7FC00000), (False, False))
+        self.assertEqual(self.expect(0x3F800000), (False, False))
+        self.assertEqual(self.expect(0x00000001), (False, False))
+
+    def groups(self, rows):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'groups.csv.gz'
+            with gzip.open(path, 'wt', newline='', encoding='utf-8') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(m.CELL_GROUP_FIELDS + ('mask_mode',))
+                writer.writerows(rows)
+            counts, problems = m.load_cell_state(path, 'cosf', self.SEMANTICS,
+                                                 ('Nx',), (1,), 64, 8192)
+            return counts, problems
+
+    def row(self, kind, group, flags=0, errno=0, frm=0, after=0, incoming=4):
+        return ('cosf', 'Nx', 1, frm, kind, group, 4, 4, incoming, after, flags,
+                errno, 0)
+
+    def test_extended_arithmetic_is_not_a_state_failure(self):
+        # +Inf entered with a full vl and a finite inexact input are both legal.
+        # Group ids are index*4 + entering-vl state, so 3 is +Inf with vl=full.
+        counts, problems = self.groups([self.row('S', 3, flags=16, errno=33),
+                                        self.row('S', 19, flags=1)])
+        self.assertEqual((counts['state_fail'], counts['flag_fail'], problems),
+                         (0, 0, []))
+
+    def test_domain_error_must_set_errno_and_nv(self):
+        counts, problems = self.groups([self.row('S', 3, flags=16)])
+        self.assertEqual(counts['state_fail'], 1)
+        self.assertIn('expected EDOM', problems[0])
+        counts, problems = self.groups([self.row('S', 3, flags=0, errno=33)])
+        self.assertEqual(counts['flag_fail'], 1)
+
+    def test_quiet_nan_may_not_raise(self):
+        counts, _ = self.groups([self.row('S', 11, flags=16)])
+        self.assertEqual(counts['flag_fail'], 1)
+        counts, _ = self.groups([self.row('S', 15, flags=0)])
+        self.assertEqual(counts['flag_fail'], 1)
+
+    def test_vl_zero_probe_is_recorded_separately(self):
+        # The installed Nx entries select VLMAX internally, so a vl=0 call still
+        # processes lanes; that is evidence about the entering-vl contract and
+        # must not be folded into the flag verdict.
+        counts, problems = self.groups([self.row('S', 12, flags=16, incoming=0)])
+        self.assertEqual((counts['vl_contract'], counts['flag_fail']), (1, 0))
+        self.assertIn('vl=0', problems[0])
+
+    def test_frm_must_be_restored(self):
+        counts, _ = self.groups([self.row('S', 3, after=1, flags=16, errno=33)])
+        self.assertEqual(counts['state_fail'], 1)
+
+    def test_corpus_group_flags_are_evidence_only(self):
+        counts, problems = self.groups([self.row('C', 0, flags=16, errno=33)])
+        self.assertEqual((counts['state_fail'], counts['flag_evidence'],
+                          counts['errno_evidence'], problems), (0, 1, 1, []))
+
+    def test_semantic_lane_rows_are_skipped_not_judged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'lanes.csv.gz'
+            with gzip.open(path, 'wt', newline='', encoding='utf-8') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(m.CELL_LANE_FIELDS)
+                for index, x in enumerate(SANITY_XS[:2]):
+                    writer.writerow(('cosf', 'Nx', 1, 'C%d' % index, 0, '%08x' % x, '',
+                                     '%08x' % x, '%08x' % x, 0))
+                writer.writerow(('cosf', 'Nx', 1, 'S0:0', 0, '7f800000', '', '7fc00000',
+                                 '7fc00000', 0))
+            lanes = m.load_cell_lanes(path, 'cosf', ('Nx',), (1,), 2, 8192)
+        self.assertEqual(len(lanes), 2)
+        self.assertNotIn('S0:0', {key[2] for key in lanes})
+
+
 class JudgeDualThresholdTests(unittest.TestCase):
     """Both thresholds are judged from the same captured lanes."""
 
