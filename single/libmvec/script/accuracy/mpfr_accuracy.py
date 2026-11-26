@@ -1337,6 +1337,11 @@ CELL_MPFR_SYMBOL = {"cosf": TRUTH_SYMBOL["cosf"]}
 # all four entering-VL states.
 CELL_SEMANTIC_MIXED = 1
 CELL_SEMANTIC_IVS = 4
+# The acceptance gate compares the first line of identity.txt verbatim across every
+# source of one cell (MIXED_IDENTITY), so it identifies the measurement environment
+# -- SDK, emulator SHA, reference model, DRAM, VLEN -- and never the candidate
+# archive.  The archive hash belongs in the ELF_SHA256 line and in command.txt.
+CELL_IDENTITY_RE = re.compile(r"^[^@]+@(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})@[^@]+@[^@]+@vlen128$")
 CELL_CORPUS = {
     "cosf": ("cosf-accuracy-corpus.h", 8192,
              "b45403b56fe43888ce42de3b88fe63a5345b5b709d407fd1817b2c8d45ba1376"),
@@ -1640,6 +1645,18 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
     return finish(numeric10, numeric35, semantic, reason)
 
 
+def parse_cell_identity(text):
+    """Validate SDK@EMU_SHA@REF@DRAM@vlen128 and split it into its five segments."""
+    value = (text or "").strip()
+    if not CELL_IDENTITY_RE.match(value):
+        raise ValueError(
+            "--identity must match SDK@EMU_SHA@REF@DRAM@vlen128, with the emulator SHA "
+            "as 40 or 64 hex digits and the last segment exactly vlen128: %r" % text)
+    sdk, emu_sha, refmodel, dram, vlen = value.split("@")
+    return {"raw": value, "sdk": sdk, "emu_sha": emu_sha,
+            "refmodel": refmodel, "dram": dram, "vlen": vlen}
+
+
 def cell_gate(corpus, semantics, lanes, function, interfaces, lmuls, samples,
               mpfr, precisions):
     total = corpus["count"]
@@ -1695,7 +1712,8 @@ def cell_gate(corpus, semantics, lanes, function, interfaces, lmuls, samples,
     return summary, per_sample
 
 
-def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram, command):
+def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram, command,
+                  identity=None):
     directory = Path(directory)
     if directory.exists():
         raise ValueError("evidence directory must not exist: " + str(directory))
@@ -1705,10 +1723,24 @@ def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram
         writer.writerow(CELL_SUMMARY_FIELDS)
         for row in summary:
             writer.writerow([row[field] for field in CELL_SUMMARY_FIELDS])
-    identity = "@".join((source, complete["archive_sha256"], refmodel, dram, "vlen128"))
+    archive = complete["archive_sha256"]
+    if identity is None:
+        # Historical default: the archive hash doubled as the second segment.
+        first_line = "@".join((source, archive, refmodel, dram, "vlen128"))
+        header = f"archive_sha256: {archive}\n"
+    else:
+        env = parse_cell_identity(identity) if isinstance(identity, str) else identity
+        first_line = env["raw"]
+        header = (f"SDK: {env['sdk']}\n"
+                  f"EMU_SHA256: {env['emu_sha']}\n"
+                  f"REFMODEL: {env['refmodel']}\n"
+                  f"DRAM: {env['dram']}\n"
+                  f"VLEN: {env['vlen']}\n"
+                  f"ELF_SHA256: {archive}\n"
+                  f"archive_sha256: {archive}\n")
     (directory / "identity.txt").write_text(
-        identity + "\n"
-        + f"archive_sha256: {complete['archive_sha256']}\n"
+        first_line + "\n"
+        + header
         + f"observer_sha256: {complete['observer_sha256']}\n"
         + f"environment_sha256: {complete['environment_sha256']}\n"
         + f"lanes_sha256: {lane_sha}\n"
@@ -1720,7 +1752,7 @@ def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram
     for name in ("summary.tsv", "identity.txt", "command.txt"):
         lines.append(f"{digest_file(directory / name)}  {name}")
     (directory / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return identity
+    return first_line
 
 
 def cell_main(argv):
@@ -1741,11 +1773,16 @@ def cell_main(argv):
     parser.add_argument("--evidence-dir", type=Path,
                         help="also write the summary.tsv/identity.txt/command.txt/SHA256SUMS package")
     parser.add_argument("--source", default="glibc",
-                        help="source name for the evidence identity string")
-    parser.add_argument("--refmodel", default="nemu+mpfr",
-                        help="reference-model segment of the evidence identity string")
-    parser.add_argument("--dram", default="nodram",
-                        help="DRAM segment of the evidence identity string")
+                        help="source name used in the evidence directory name")
+    parser.add_argument("--identity", default=None,
+                        help="environment five-segment identity "
+                             "SDK@EMU_SHA@REF@DRAM@vlen128 written as identity.txt's first "
+                             "line; it must agree with --refmodel/--dram when those are given")
+    parser.add_argument("--refmodel", default=None,
+                        help="reference-model segment (default nemu+mpfr, or the identity's "
+                             "third segment)")
+    parser.add_argument("--dram", default=None,
+                        help="DRAM segment (default nodram, or the identity's fourth segment)")
     parser.add_argument("--command", default="", help="reproduce command text for command.txt")
     parser.add_argument("--mpfr-library")
     parser.add_argument("--precisions", default="512,1024,2048")
@@ -1757,6 +1794,18 @@ def cell_main(argv):
         thresholds = tuple(Fraction(value) for value in args.max_ulp.split(","))
         if sorted(thresholds) != sorted(CELL_THRESHOLDS):
             raise ValueError("--max-ulp must name exactly the two thresholds 1.0 and 3.5")
+        env = parse_cell_identity(args.identity) if args.identity is not None else None
+        if env is None:
+            refmodel = "nemu+mpfr" if args.refmodel is None else args.refmodel
+            dram = "nodram" if args.dram is None else args.dram
+        else:
+            refmodel, dram = env["refmodel"], env["dram"]
+            if args.refmodel is not None and args.refmodel != refmodel:
+                raise ValueError("--refmodel %r disagrees with the identity's reference "
+                                 "model %r" % (args.refmodel, refmodel))
+            if args.dram is not None and args.dram != dram:
+                raise ValueError("--dram %r disagrees with the identity's DRAM segment %r"
+                                 % (args.dram, dram))
         functions = parse_selection(args.functions, CELL_FUNCTIONS, "functions")
         if len(functions) != 1:
             raise ValueError("the cell gate judges one function per run")
@@ -1852,7 +1901,8 @@ def cell_main(argv):
         ok = not failed and state_status in ("pass", "not_checked")
         if args.evidence_dir is not None:
             identity = cell_evidence(args.evidence_dir, summary, complete, lane_sha,
-                                     args.source, args.refmodel, args.dram, args.command)
+                                     args.source, refmodel, dram, args.command,
+                                     identity=None if env is None else env["raw"])
             print(f"# evidence={args.evidence_dir} identity={identity}", file=sys.stderr)
         if not ok:
             return 1

@@ -6,6 +6,7 @@
 与四件套证据落盘。不需要仿真器或工具链。
 """
 import array
+import contextlib
 import csv
 from fractions import Fraction
 import gzip
@@ -545,6 +546,125 @@ class JudgeDualThresholdTests(unittest.TestCase):
                     sums[sums.index(name) - 1])
             with self.assertRaises(ValueError):
                 m.cell_evidence(target, summary, complete, 'd' * 64, 's', 'r', 'd', 'c')
+
+
+class CellEvidenceIdentityTests(unittest.TestCase):
+    """identity.txt carries the environment identity, the archive hash stays in ELF_SHA256."""
+
+    ENV = ('gcc-16.1.0-kmhv3-ver1-9d5f6f5a4864@'
+           '7b51c39dac81aee38cddb9c6b7acc4a382ad18e6371c3a784b89ca7a41cb91fd@'
+           'riscv64-nemu-interpreter-so-fixvfredusum@'
+           'xiangshan_DDR4_8Gb_x8_3200_2ch_xmp@vlen128')
+    # Mirrors IDENTITY_RE in script/accept-stage1/accept_stage1_accuracy.py:31.
+    GATE_IDENTITY_RE = r'^[^@]+@(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})@[^@]+@[^@]+@vlen128$'
+    ARCHIVE = 'a' * 64
+    COMPLETE = {'archive_sha256': 'a' * 64, 'observer_sha256': 'b' * 64,
+                'environment_sha256': 'c' * 64, 'guest_instructions': '9',
+                'max_instr': '10', 'exec_status': 'complete'}
+
+    def summary(self, samples=2):
+        return [dict(function='cosf', interface='Nx', lmul='1', mask='unmasked',
+                     samples=str(samples), active='1', inactive='1', state='pass',
+                     pass_1_0='2', fail_1_0='0', unresolved_1_0='0', ulp_1_0='0.500000',
+                     pass_3_5='2', fail_3_5='0', unresolved_3_5='0', ulp_3_5='0.500000',
+                     verdict='pass')]
+
+    def write(self, target, source='glibc', identity=None, refmodel='numpy-bf16',
+              dram='default'):
+        return m.cell_evidence(target, self.summary(), self.COMPLETE, 'd' * 64,
+                               source, refmodel, dram,
+                               'python3 -B script/accuracy/mpfr_accuracy.py', identity=identity)
+
+    def lines(self, target):
+        return (target / 'identity.txt').read_text(encoding='utf-8').splitlines()
+
+    def test_environment_identity_is_the_first_line_verbatim(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / 'm2-vla-nomask'
+            first = self.write(target, identity=self.ENV)
+            self.assertEqual(first, self.ENV)
+            self.assertEqual(self.lines(target)[0], self.ENV)
+            self.assertRegex(self.lines(target)[0], self.GATE_IDENTITY_RE)
+
+    def test_archive_hash_moves_to_the_elf_line(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / 'm2-vla-nomask'
+            self.write(target, identity=self.ENV)
+            keys = {}
+            for line in self.lines(target)[1:]:
+                key, _, value = line.partition(': ')
+                keys[key] = value
+            self.assertEqual(keys['ELF_SHA256'], self.ARCHIVE)
+            self.assertEqual(keys['archive_sha256'], self.ARCHIVE)
+            self.assertEqual(keys['EMU_SHA256'], self.ENV.split('@')[1])
+            self.assertEqual(keys['SDK'], self.ENV.split('@')[0])
+            self.assertEqual(keys['REFMODEL'], self.ENV.split('@')[2])
+            self.assertEqual(keys['DRAM'], self.ENV.split('@')[3])
+            self.assertEqual(keys['VLEN'], 'vlen128')
+            # The run's own hashes are untouched by the identity override.
+            self.assertEqual(keys['observer_sha256'], 'b' * 64)
+            self.assertEqual(keys['lanes_sha256'], 'd' * 64)
+            self.assertEqual(keys['guest_instructions'], '9')
+
+    def test_two_sources_share_one_environment_identity(self):
+        # The gate rejects MIXED_IDENTITY, so nine sources of one cell must write
+        # byte-identical first lines no matter which archive each source used.
+        with tempfile.TemporaryDirectory() as temp:
+            shared = Path(temp) / 'shared'
+            other = Path(temp) / 'other'
+            self.write(shared / 'glibc', source='glibc', identity=self.ENV)
+            self.write(shared / 'sleef', source='sleef', identity=self.ENV)
+            self.write(other / 'glibc', source='glibc', identity=self.ENV.replace(
+                'xiangshan_DDR4_8Gb_x8_3200_2ch_xmp', 'DRAM=other'))
+            glibc = self.lines(shared / 'glibc')[0]
+            sleef = self.lines(shared / 'sleef')[0]
+            changed = self.lines(other / 'glibc')[0]
+            self.assertEqual(glibc, sleef)
+            self.assertEqual(glibc, self.ENV)
+            self.assertNotEqual(glibc, changed)
+            self.assertRegex(changed, self.GATE_IDENTITY_RE)
+
+    def test_default_identity_keeps_the_historical_layout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / 'legacy'
+            first = self.write(target, source='glibc', refmodel='nemu+mpfr',
+                               dram='nodram')
+            parts = first.split('@')
+            self.assertEqual(len(parts), 5)
+            self.assertEqual(parts[0], 'glibc')
+            self.assertEqual(parts[1], self.ARCHIVE)
+            self.assertEqual((parts[2], parts[3], parts[4]), ('nemu+mpfr', 'nodram', 'vlen128'))
+            self.assertNotIn('ELF_SHA256', (target / 'identity.txt').read_text(encoding='utf-8'))
+
+    def test_bad_identities_are_rejected(self):
+        cases = ('',
+                 'gcc-16.1@' + 'a' * 64 + '@ref@dram',                    # four segments
+                 'gcc-16.1@' + 'a' * 63 + '@ref@dram@vlen128',            # short SHA
+                 'gcc-16.1@' + 'z' * 64 + '@ref@dram@vlen128',            # not hex
+                 'gcc-16.1@' + 'a' * 64 + '@ref@dram@vlen256',            # wrong VLEN
+                 'gcc-16.1@' + 'a' * 64 + '@ref@dram@vlen128@extra')      # six segments
+        for identity in cases:
+            with self.subTest(identity=identity):
+                with self.assertRaises(ValueError):
+                    m.parse_cell_identity(identity)
+
+    def test_cli_rejects_an_identity_that_disagrees_with_the_segments(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = ['--cell-gate', 'lanes.csv.gz', '--complete', 'COMPLETE.csv',
+                    '--oracle-dir', temp, '--lmuls', '1', '--samples', '2',
+                    '--out-dir', str(Path(temp) / 'judge'),
+                    '--evidence-dir', str(Path(temp) / 'evidence'),
+                    '--identity', self.ENV]
+            stream = io.StringIO()
+            with contextlib.redirect_stderr(stream):
+                code = m.cell_main(base + ['--refmodel', 'numpy-bf16'])
+            self.assertEqual(code, 1)
+            self.assertIn('disagrees with the identity', stream.getvalue())
+            stream = io.StringIO()
+            with contextlib.redirect_stderr(stream):
+                code = m.cell_main(base + ['--dram', 'DRAM=other'])
+            self.assertEqual(code, 1)
+            self.assertIn('disagrees with the identity', stream.getvalue())
 
 
 if __name__ == '__main__':
