@@ -205,6 +205,12 @@ class SplitGateTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2, proc.stderr)
             self.assertIn('restricted to --case cosf', proc.stderr)
 
+    def test_missing_math_archive_is_rejected(self):
+        argv = self.base(math_archive='/nonexistent/libmvec-candidate.a')
+        proc = self.run_build(*argv)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn('math archive does not exist', proc.stderr)
+
     def test_split_still_requires_grid_lto_nx(self):
         argv = self.base(math_archive='/nonexistent/libmvec-candidate.a')
         argv[argv.index('--profile') + 1] = 'full'
