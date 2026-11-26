@@ -45,6 +45,53 @@ python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
 - 门限：7 个 steady 窗、每窗≥20,000 原始周期、CV≤1%、运行与测量状态均 passed。
 - `--pair-check` 打印自动向量化（auto_mN）相对直接调用（direct_mN）的差。
 
+### 2.1 每格一镜像：候选归档 + 单格 split
+
+候选源码（coder 的 worktree）和安装版 `libmvec.a` 不是同一份实现，所以「一格一次测量」必须
+用候选自己的归档。两步：
+
+```sh
+# ① 候选归档：一函数一格一个入口 TU，符号校验 + 快照 + manifest
+python3 -B "$M/build_candidate_archive.py" --gcc "$GCC" \
+  --source <候选 algo-migration 目录> --variant glibc --functions cosf --lmuls 1,2,4,8 \
+  --support kernels/common/sincosfvec_data.c --output "$ARCHIVE_OUT"
+# 打印 ARCHIVE=<路径> 与 SHA256=<值>；失败打印 ARCHIVE_REJECTED <原因> 并返回非零
+
+# ② 单格镜像：只链接候选归档，镜像里只允许出现本格符号
+python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA" \
+  --case cosf --profile grid --lengths 128 --batches 1 --timing-repeat 6 --lto \
+  --direct-interface nx --split-modes --modes direct_m4 \
+  --math-archive "$ARCHIVE_OUT/libmvec-glibc.a"
+```
+
+- 入口布局：`entries/<fn>/<variant>_m<L>.c` 必须存在；核心 `kernels/<fn>/<variant>_m<L>.c`
+  优先、`kernels/<fn>/<variant>.c` 兜底；`kernels/common/**` 随快照一起复制，入口里的相对
+  include 因此在快照内可解析。
+- 符号契约：请求格必须有且只有一个已定义的 `_ZGV{L}Nxv_<fn>`（`FUNC GLOBAL` 且带
+  `[VARIANT_CC]`）；归档里出现**未请求** LMUL 的 `_ZGV{L}Nxv_<fn>` 直接拒收（防错格）；
+  同 TU 额外导出的 fixed/masked 入口与内部符号只记录、不报错。
+- 编译选项：`-O2 -march=rva23u64 -mabi=lp64d -mcmodel=medany -mrvv-vector-bits=scalable
+  -mrvv-max-lmul=m<L> -frounding-math -ftrapping-math -fno-math-errno -fno-common -Wall`。
+  `-mcmodel=medany` 是链接进裸机镜像（`-nostdlib -no-pie`，代码在 0x80000000）必需的，
+  少了会在 `R_RISCV_HI20` 上 relocation 溢出。变体需要额外宏用 `--define K=V`（可重复）。
+- `--math-archive` 只和 `--split-modes`、`--case cosf` 一起放开（其它函数仍只允许安装库）。
+- `iterate_throughput.py` 接受同一组 `--math-archive`，并把候选归档 sha 写进 `run.csv`。
+
+### 2.2 每次 GSIM 之前的 NEMU 预检（调度依据）
+
+`iterate_throughput.py --precheck nemu`（默认）会用 `--nemu <解释器>` 真跑一遍最终镜像，
+从它的统计行读 `total guest instructions = N`，然后打印并落盘：
+
+- `I/2000` 秒 = 按 GSIM 每秒约 2,000 周期折算的测量部分；
+- SoC 启动余量 700,000 周期 ≈ 350 秒（启动与 lmul 无关，是单镜像的固定底噪）；
+- 估算 GSIM 秒数 = `(guest 指令 + 700,000) ÷ 2,000`，写进 `precheck.csv`、
+  `summary.csv`（`guest_instructions`/`est_gsim_seconds`/`gsim_wall_seconds`）与 `run.csv`。
+
+`--precheck-budget`（默认 1e9 指令）在启动任何 GSIM 之前把整轮意图挡掉；
+`--max-gsim-estimate`（默认 1800 秒，0 关闭）挡掉单个超长镜像。估算是**上界近似**：
+实测 cosf 单格 N=128 R≈6 的镜像 NEMU 报 1.33–1.58M 指令（估算 1017–1139 秒），
+实际 GSIM 墙钟见 §5。
+
 ## 3. 精度（真值 ULP 与语义，`script/accuracy/`）
 
 两个层次别混：**G2 的档位是候选筛选标准，G3 的预算是最终交付接口契约**；两者用同一真值 ULP 定义，但候选档不能替代最终档。完整口径见 [accuracy-screening.md](../workflow/docs/accuracy-screening.md)。

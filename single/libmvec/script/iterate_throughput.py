@@ -22,7 +22,9 @@ import concurrent.futures as futures
 import csv
 import json
 import math
+import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -40,6 +42,13 @@ CV_LIMIT = 1e-2
 
 PROFILES = {'fast': 'adaptive', 'full': 32}
 TARGET_WINDOW = 30_000
+
+# GSIM 规模粗估模型（用于调度，不作为测量值）：香山 gsim 实测约 1,000-1,400 周期/秒，
+# 取 2,000 指令/秒作为上界近似；SoC 启动本身要花约 64-70 万周期，单列一项余量。
+GSIM_UNITS_PER_SECOND = 2_000
+SOC_BOOT_CYCLES = 700_000
+GUEST_COUNT = re.compile(r'total\s+guest\s+instructions\s*=\s*([\d,]+)', re.I)
+NEMU_DEFAULT = 'riscv64-nemu-interpreter'
 
 DEFAULT_MODES = ('scalar_strict', 'scalar_fast',
                  'auto_m1', 'auto_m2', 'auto_m4', 'auto_m8',
@@ -130,12 +139,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument('--retry-short-window', type=int, default=1,
                     help='窗口不足时自动放大 R 重跑的次数（默认 1）')
     ap.add_argument('--jobs', type=int, default=10, help='并行镜像数（默认 10）')
+    ap.add_argument('--math-archive', default=None,
+                    help='替换归档（.a）；透传给 build.py 的 --math-archive，'
+                         '与 --split-modes 组合时 build.py 只放开 cosf 单格')
     ap.add_argument('--lengths', default='128', help='N（单值，默认 128）')
     ap.add_argument('--batches', default='1', help='K（单值，默认 1）')
     ap.add_argument('--max-lmul', choices=('2', '8'), default='8')
     ap.add_argument('--output', required=True,
                     help='输出目录（必须不存在；建议带日期时间）')
     ap.add_argument('--precheck', choices=('nemu', 'none'), default='nemu')
+    ap.add_argument('--nemu', default=None,
+                    help=f'NEMU 解释器（默认取 $NEMU 或 PATH 里的 {NEMU_DEFAULT}）')
+    ap.add_argument('--max-instr', type=int, default=200_000_000,
+                    help='NEMU 预检单镜像指令上限（默认 2e8，防止跑飞）')
+    ap.add_argument('--precheck-timeout', type=float, default=3600.0,
+                    help='NEMU 预检单镜像墙钟上限秒（默认 3600）')
+    ap.add_argument('--precheck-budget', type=int, default=1_000_000_000,
+                    help='全部 NEMU 预检的 guest 指令预算（默认 1e9，超出即中止，不启动 GSIM）')
+    ap.add_argument('--max-gsim-estimate', type=float, default=1800.0,
+                    help='单镜像 GSIM 估算墙钟上限秒；0 表示不设限（默认 1800）')
     ap.add_argument('--pair-check', action='store_true',
                     help='打印自动向量化相对直接调用的吞吐差')
     ap.add_argument('--timeout', default='24h', help='单个镜像的 GSIM 时限')
@@ -154,6 +176,8 @@ def build_unit(args, out: Path, unit: dict, attempt: int) -> dict:
             '--batches', args.batches, '--max-lmul', args.max_lmul,
             '--timing-repeat', str(unit['r']), '--split-modes',
             '--modes', unit['mode'], '--lto']
+    if args.math_archive:
+        argv += ['--math-archive', args.math_archive]
     run(argv, out / 'log' / f'{name}-a{attempt}-build', f'build {name}')
     manifest = json.loads((target / 'manifest.json').read_text())
     if len(manifest['cases']) != 1:
@@ -162,73 +186,134 @@ def build_unit(args, out: Path, unit: dict, attempt: int) -> dict:
             'manifest': target / 'manifest.json', 'case': manifest['cases'][0]}
 
 
+def resolve_nemu(args) -> str:
+    """NEMU 解释器：显式 --nemu > 环境变量 $NEMU > PATH。"""
+    if args.nemu:
+        return args.nemu
+    env = os.environ.get('NEMU')
+    if env:
+        return env
+    found = shutil.which(NEMU_DEFAULT)
+    if not found:
+        raise SystemExit(f'找不到 NEMU 解释器：用 --nemu 指定（默认名 {NEMU_DEFAULT}）')
+    return found
+
+
+def estimate_gsim_seconds(guest_instructions: int) -> int:
+    """GSIM 墙钟粗估：把 SoC 启动周期并入指令规模，按 2000/秒折算。"""
+    return int(math.ceil((guest_instructions + SOC_BOOT_CYCLES) / GSIM_UNITS_PER_SECOND))
+
+
+def read_stats(path: Path) -> dict:
+    stats = {}
+    for line in path.read_text().splitlines():
+        if ',' in line:
+            key, value = line.split(',', 1)
+            stats[key.strip()] = value.strip()
+    return stats
+
+
 def nemu_precheck(args, out: Path, unit: dict) -> None:
+    """NEMU 预检：真实解释执行最终镜像，解析 guest 指令数供调度使用。"""
     binary = Path(unit['case']['bin'])
     if not binary.is_absolute():
         binary = unit['base'] / binary
     label = f'{unit["name"]}-a{unit["attempt"]}'
-    wire = out / 'log' / f'{label}-nemu.wire'
+    precheck_dir = out / 'precheck'
+    wire = precheck_dir / f'{label}.wire'
+    stats = precheck_dir / f'{label}.stats.csv'
     argv = [PY, '-B', str(Path(__file__).resolve()), '--precheck-one',
-            str(binary), '--reference', args.reference, '--wire-out', str(wire)]
+            str(binary), '--nemu', resolve_nemu(args),
+            '--max-instr', str(args.max_instr),
+            '--timeout', str(args.precheck_timeout),
+            '--wire-out', str(wire), '--stats-out', str(stats)]
     for marker in unit['case'].get('required_markers', []):
         argv += ['--require', marker]
     run(argv, out / 'log' / f'{label}-nemu', f'nemu {label}')
+    unit['precheck'] = read_stats(stats)
 
 
-def precheck_inprocess(image_path: Path, reference: str, wire_path: Path,
-                       required: list[str]) -> None:
-    """在独立进程内跑一遍镜像：正常退出、必需标记齐全、失败检查为 0。"""
-    import ctypes as c
+def precheck_nemu(image_path: Path, nemu: str, max_instr: int, timeout: float,
+                  wire_path: Path, stats_path: Path, required: list[str]) -> dict:
+    """在独立进程里用 NEMU 跑一遍镜像：正常退出、必需标记齐全、失败检查为 0。
 
-    image = image_path.read_bytes()
-
-    class State(c.Structure):
-        _fields_ = [('state', c.c_int), ('pc', c.c_uint64), ('ret', c.c_uint32)]
-
-    ref = c.CDLL(reference)
-    ref.difftest_memcpy_init.argtypes = [c.c_uint64, c.c_void_p, c.c_size_t, c.c_bool]
-    ref.difftest_exec.argtypes = [c.c_uint64]
-    st = State.in_dll(ref, 'nemu_state')
-    cpu = (c.c_uint64 * 83).in_dll(ref, 'cpu')
-    buf = c.create_string_buffer(image)
-    ref.difftest_init()
-    ref.difftest_memcpy_init(0x80000000, buf, len(image), True)
-    if cpu[82] != 0x10000000:
-        raise RuntimeError('入口 PC 不是 0x10000000')
-    cpu[82] = 0x80000000
-    uart = (c.c_ubyte * 16)()
-    wire = bytearray()
-    callback = c.CFUNCTYPE(None, c.c_uint32, c.c_int, c.c_bool)
-
-    @callback
-    def transmit(offset, _size, write):
-        if write and offset == 4:
-            wire.append(uart[4])
-
-    ref.add_mmio_map.argtypes = [c.c_char_p, c.c_uint64, c.c_void_p, c.c_uint32,
-                                 callback]
-    ref.add_mmio_map(b'tx', 0x40600000, uart, len(uart), transmit)
-    for _ in range(200_000_000):
-        ref.difftest_exec(1)
-        if st.state in (2, 3, 5):
-            break
-    text = wire.decode('ascii', 'replace')
-    wire_path.write_text(text)
-    if st.state != 2 or st.ret != 0:
-        raise RuntimeError(f'NEMU 未正常退出 (state={st.state}, ret={st.ret})')
-    missing = [marker for marker in required if marker not in text]
+    与 in-process DiffTest 的旧实现相比，这里强制走真实 NEMU 二进制，因此能从
+    它的统计行读到 guest 指令数；该数字是 GSIM 规模估算与调度的输入。
+    """
+    started = time.time()
+    wire_path.parent.mkdir(parents=True, exist_ok=True)
+    argv = [str(nemu), '-b', f'--max-instr={int(max_instr)}', str(image_path)]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f'NEMU 预检超时（{timeout:.0f}s）：{argv}') from exc
+    wire = proc.stderr or ''
+    wire_path.write_text(wire)
+    combined = (proc.stdout or '') + '\n' + wire
+    counts = GUEST_COUNT.findall(combined)
+    if len(counts) != 1:
+        raise RuntimeError(f'NEMU 统计行缺失或重复（{len(counts)} 次）：{wire_path}')
+    guest = int(counts[0].replace(',', ''))
+    if proc.returncode != 0:
+        raise RuntimeError(f'NEMU 退出码 {proc.returncode}：{wire_path}')
+    if 'good state' not in combined and 'HIT GOOD TRAP' not in combined:
+        raise RuntimeError(f'NEMU 未正常结束：{wire_path}')
+    missing = [marker for marker in required if marker not in wire]
     if missing:
         raise RuntimeError(f'缺少标记: {missing[0]}')
-    for line in text.splitlines():
+    for line in wire.splitlines():
         if line.startswith('LIBMVEC_CHECK') and ',failed=' in line:
             failed = line.split(',failed=')[1].split(',')[0]
             if failed != '0':
                 raise RuntimeError(f'失败检查 {failed}: {line}')
-    log('  ok')
+    elapsed = time.time() - started
+    stats = {'guest_instructions': guest,
+             'guest_seconds': f'{guest / GSIM_UNITS_PER_SECOND:.0f}',
+             'boot_seconds': f'{SOC_BOOT_CYCLES / GSIM_UNITS_PER_SECOND:.0f}',
+             'est_gsim_seconds': estimate_gsim_seconds(guest),
+             'nemu_wall_seconds': f'{elapsed:.1f}',
+             'returncode': str(proc.returncode),
+             'image': image_path.name}
+    stats_path.write_text(''.join(f'{key},{value}\n' for key, value in stats.items()))
+    log(f'  guest 指令 {guest:,}；I/2000={guest / GSIM_UNITS_PER_SECOND:.0f}s；'
+        f'SoC 启动余量 {SOC_BOOT_CYCLES / GSIM_UNITS_PER_SECOND:.0f}s；'
+        f'估算 GSIM={stats["est_gsim_seconds"]}s；NEMU 墙钟 {elapsed:.1f}s')
+    return stats
 
 
-def run_gsim(args, out: Path, unit: dict) -> Path:
+def report_prechecks(args, out: Path, units: list[dict]) -> None:
+    """汇总预检：写出 precheck.csv，并按预算与估算上限决定是否继续。"""
+    rows = []
+    for unit in units:
+        stats = unit.get('precheck') or {}
+        rows.append({'function': unit['function'], 'mode': unit['mode'], 'r': unit['r'],
+                     'attempt': unit['attempt'],
+                     'guest_instructions': int(stats.get('guest_instructions', 0)),
+                     'est_gsim_seconds': int(stats.get('est_gsim_seconds', 0)),
+                     'nemu_wall_seconds': stats.get('nemu_wall_seconds', '')})
+    path = out / 'precheck.csv'
+    with path.open('w', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    total = sum(row['guest_instructions'] for row in rows)
+    worst = max(rows, key=lambda row: row['est_gsim_seconds'])
+    log(f'NEMU 预检汇总：guest 指令合计 {total:,}（预算 {args.precheck_budget:,}）')
+    for row in rows:
+        log(f'  {row["function"]}-{row["mode"]}: guest {row["guest_instructions"]:,} → '
+            f'估算 GSIM {row["est_gsim_seconds"]}s')
+    if total > args.precheck_budget:
+        raise SystemExit(f'NEMU 预检超出指令预算：{total:,} > {args.precheck_budget:,}；'
+                         '请缩小 N/R 或减少单元后重跑（未启动 GSIM）')
+    if args.max_gsim_estimate and worst['est_gsim_seconds'] > args.max_gsim_estimate:
+        raise SystemExit(f'{worst["function"]}-{worst["mode"]} 估算 GSIM '
+                         f'{worst["est_gsim_seconds"]}s 超过上限 {args.max_gsim_estimate:.0f}s；'
+                         '请调小 N/R 或提高 --max-gsim-estimate（未启动 GSIM）')
+
+
+def run_gsim(args, out: Path, unit: dict) -> tuple[Path, float]:
     label = f'{unit["name"]}-a{unit["attempt"]}'
+    started = time.time()
     rundir = out / 'runs' / f'{label}-{time.strftime(STAMP)}'
     argv = [PY, '-B', str(HERE / 'run.py'), 'gsim',
             '--manifest', str(unit['manifest']), '--output', str(rundir),
@@ -237,7 +322,7 @@ def run_gsim(args, out: Path, unit: dict) -> Path:
             '--dramsim3-ini', args.dramsim3_ini, '--seed', args.seed,
             '--no-smoke']
     run(argv, out / 'log' / f'{label}-gsim', f'gsim {label}')
-    return rundir
+    return rundir, time.time() - started
 
 
 def collect_reports(args, out: Path, unit: dict, rundir: Path) -> Path:
@@ -312,17 +397,59 @@ def gate(row: dict) -> str:
     return '; '.join(problems) if problems else 'ok'
 
 
+RUN_FIELDS = ['name', 'function', 'mode', 'lmul', 'r', 'r_planned',
+              'measurement_valid', 'steady_windows', 'min_window_cycles',
+              'mean_window_cycles', 'cycles_per_element', 'sample_cv', 'gate',
+              'guest_instructions', 'est_gsim_seconds', 'gsim_wall_seconds',
+              'bin_sha256', 'elf_sha256', 'run_dir', 'math_archive', 'math_archive_sha256']
+
+
+def write_run_csv(args, out: Path, ordered: list[dict]) -> Path:
+    """写 run.csv：一次快速迭代 = 一组运行记录（每格一行），供 package_evidence 搬运。
+
+    列与 summary.csv 对齐，另加命令复跑所需的身份字段（bin/elf sha、归档 sha、
+    运行目录相对路径、GSIM 墙钟与 NEMU 预检指令数）。
+    """
+    archive_sha = ''
+    if args.math_archive:
+        archive = Path(args.math_archive)
+        if archive.is_file():
+            import hashlib
+            digest = hashlib.sha256()
+            with archive.open('rb') as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b''):
+                    digest.update(chunk)
+            archive_sha = digest.hexdigest()
+    path = out / 'run.csv'
+    with path.open('w', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=RUN_FIELDS)
+        writer.writeheader()
+        for row in ordered:
+            record = {key: row.get(key, '') for key in RUN_FIELDS}
+            record.update(name=f'{row["function"]}-{row["mode"]}',
+                          measurement_valid=str(bool(row.get('passed'))).lower(),
+                          gate=gate(row),
+                          math_archive=args.math_archive or '',
+                          math_archive_sha256=archive_sha)
+            writer.writerow(record)
+    return path
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if '--precheck-one' in argv:
         ap = argparse.ArgumentParser(description='单镜像 NEMU 预检（内部使用）')
         ap.add_argument('--precheck-one', required=True)
-        ap.add_argument('--reference', required=True)
+        ap.add_argument('--nemu', required=True)
+        ap.add_argument('--max-instr', type=int, default=200_000_000)
+        ap.add_argument('--timeout', type=float, default=3600.0)
         ap.add_argument('--wire-out', required=True)
+        ap.add_argument('--stats-out', required=True)
         ap.add_argument('--require', action='append', default=[])
         single = ap.parse_args(argv)
-        precheck_inprocess(Path(single.precheck_one), single.reference,
-                           Path(single.wire_out), single.require)
+        precheck_nemu(Path(single.precheck_one), single.nemu, single.max_instr,
+                      single.timeout, Path(single.wire_out),
+                      Path(single.stats_out), single.require)
         return 0
 
     args = parse_args(argv)
@@ -361,6 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.precheck == 'nemu':
             with futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
                 list(pool.map(lambda unit: nemu_precheck(args, out, unit), built))
+            report_prechecks(args, out, built)
 
         started = time.time()
         with futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -369,10 +497,18 @@ def main(argv: list[str] | None = None) -> int:
 
         with futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             samples = list(pool.map(
-                lambda pair: collect_reports(args, out, *pair), zip(built, runs)))
-        for unit, path in zip(built, samples):
+                lambda pair: collect_reports(args, out, pair[0], pair[1][0]),
+                zip(built, runs)))
+        for unit, (rundir, elapsed), path in zip(built, runs, samples):
+            stats = unit.get('precheck') or {}
             for row in aggregate(path, unit['function']):
                 row['r_planned'] = unit['r']
+                row['guest_instructions'] = int(stats.get('guest_instructions', 0))
+                row['est_gsim_seconds'] = int(stats.get('est_gsim_seconds', 0))
+                row['gsim_wall_seconds'] = round(elapsed, 1)
+                row['run_dir'] = str(rundir.relative_to(out))
+                row['bin_sha256'] = unit['case'].get('sha256', '')
+                row['elf_sha256'] = unit['case'].get('elf_sha256', '')
                 rows[(row['function'], row['mode'])] = row
                 if row['cycles_per_element'] > 0:
                     cache[f'{row["function"]}|{row["mode"]}'] = \
@@ -399,13 +535,15 @@ def main(argv: list[str] | None = None) -> int:
     summary = out / 'summary.csv'
     fields = ['function', 'mode', 'lmul', 'window_limit', 'n', 'k', 'r', 'r_planned',
               'steady_windows', 'min_window_cycles', 'mean_window_cycles',
-              'median_window_cycles', 'cycles_per_element', 'sample_cv', 'gate']
+              'median_window_cycles', 'cycles_per_element', 'sample_cv',
+              'guest_instructions', 'est_gsim_seconds', 'gsim_wall_seconds', 'gate']
     with summary.open('w', newline='') as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         for row in ordered:
-            writer.writerow({**{key: row[key] for key in fields[:-1]},
+            writer.writerow({**{key: row.get(key, '') for key in fields[:-1]},
                              'gate': gate(row)})
+    write_run_csv(args, out, ordered)
 
     log('')
     log(f'{"函数":<6}{"模式":<16}{"R":>4}{"稳态窗":>7}{"最短窗":>10}'
