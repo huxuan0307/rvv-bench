@@ -88,9 +88,10 @@ python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA"
   `summary.csv`（`guest_instructions`/`est_gsim_seconds`/`gsim_wall_seconds`）与 `run.csv`。
 
 `--precheck-budget`（默认 1e9 指令）在启动任何 GSIM 之前把整轮意图挡掉；
-`--max-gsim-estimate`（默认 1800 秒，0 关闭）挡掉单个超长镜像。估算是**上界近似**：
-实测 cosf 单格 N=128 R≈6 的镜像 NEMU 报 1.33–1.58M 指令（估算 1017–1139 秒），
-实际 GSIM 墙钟见 §5。
+`--max-gsim-estimate`（默认 1800 秒，0 关闭）挡掉单个超长镜像。
+- 估算是**上界近似**：实测 cosf 单格 N=128 R=6 的镜像 NEMU 报 1.33–1.58M 指令、
+  估算 1017–1139 秒，而实际 GSIM 墙钟只有 514–591 秒（约 0.52 倍）——公式把 guest
+  指令直接当周期，实际 IPC≈1.4。用它判量级和排序可靠，不要当测量值。
 
 ## 3. 精度（真值 ULP 与语义，`script/accuracy/`）
 
@@ -122,6 +123,7 @@ python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA"
 |---|---|---|---|---|
 | 延迟 | `iterate_paired.py --profile fast`（4 单元并行） | 6–7 分钟 | 手写链 ≤0.03%，自动链 ≤1%（约 0.8% 波动） | `--profile full`（K=1,2） |
 | 吞吐 | `iterate_throughput.py --profile fast`（20 镜像并行） | 约 20 分钟 | ≤0.32%（多数 ≤0.13%） | `--profile full`（R=32） |
+| 吞吐（单格一镜像） | `--split-modes --modes direct_mN --math-archive …`（4 格并行） | 9.5 分钟（GSIM 514–591 秒/格，NEMU 预检 0.1 秒/格） | 与多模式镜像同一口径（7 稳态窗、CV≤1%） | 同上 |
 | 精度 | `gate.py prepare/--build-only`、小 samples 采集 + 主机 MPFR | 由 guest 指令数决定（先小样本标定） | 真值 ULP 判定本身无档位误差，只有样本/覆盖差异 | 全 corpus + 全样本 + 最终安装库 |
 
 ## 6. 身份与证据
