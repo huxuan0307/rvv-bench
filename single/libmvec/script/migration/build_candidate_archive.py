@@ -10,7 +10,19 @@ writes a self-describing ``manifest.json`` next to ``libmvec-<variant>.a``.
 
 Layout contract (all paths relative to ``--source``):
 
-  entries/<fn>/<variant>_m<L>.c    required, one per requested cell
+  <fn>/<variant>-<fn>_m<L>.c       one self-contained translation unit per
+                                   requested cell (function-first layout);
+                                   preferred when present
+  header/<variant>.h               optional per-source header: licence,
+                                   provenance and the shared constant tables'
+                                   extern declarations; included by the cells
+  common/<variant>/*.c             optional per-source shared constant-table
+                                   translation units (pure data only); every
+                                   file is snapshotted and compiled once as a
+                                   support object, then archived before the
+                                   entry objects
+  entries/<fn>/<variant>_m<L>.c    kernel-first layout, required when the
+                                   function-first file is absent
   kernels/<fn>/<variant>_m<L>.c    optional per-cell core (preferred if present)
   kernels/<fn>/<variant>.c         optional shared core
   kernels/common/**                always snapshotted: entries include their
@@ -18,10 +30,11 @@ Layout contract (all paths relative to ``--source``):
                                    (``../../kernels/common/...``)
 
 Support objects: a candidate that references a constant table defined in
-another translation unit (the glibc cosf cells reference ``sincosfvec_data``)
-passes it with ``--support kernels/common/sincosfvec_data.c`` (repeatable).
-Support objects are compiled with the same flags and archived before the entry
-objects; both are recorded in the manifest.
+another translation unit passes it with `--support kernels/common/x.c`
+(repeatable), and any `<source>/common/<variant>/*.c` file is picked up
+automatically (per-source shared pure-data units).  Support objects are
+compiled with the same flags (``-mrvv-max-lmul=m1``) and archived before the
+entry objects; both are recorded in the manifest.
 
 Symbol contract (VLA nomask cells): the archive must define exactly the
 ``_ZGV{L}Nxv_<fn>`` entries of the *requested* LMULs, each as a defined
@@ -88,9 +101,13 @@ def entry_plan(source, variant, function, lmuls):
     """{'cells': [(lmul, entry_rel, core_rel|None)], 'support': [...]}"""
     cells = []
     for lmul in lmuls:
+        self_contained = f'{function}/{variant}-{function}_m{lmul}.c'
+        if (source / self_contained).is_file():
+            cells.append((lmul, self_contained, None))
+            continue
         entry = f'entries/{function}/{variant}_m{lmul}.c'
         if not (source / entry).is_file():
-            raise ValueError(f'缺少入口翻译单元：{entry}')
+            raise ValueError(f'缺少入口翻译单元：{self_contained} 或 {entry}')
         per_cell = f'kernels/{function}/{variant}_m{lmul}.c'
         shared = f'kernels/{function}/{variant}.c'
         core = per_cell if (source / per_cell).is_file() else (
@@ -155,17 +172,29 @@ def build(args):
     if len(set(functions)) != len(functions) or not functions:
         raise ValueError('--functions 必须是非空且不重复的列表')
     cells = {fn: entry_plan(source_dir, args.variant, fn, args.lmuls) for fn in functions}
+    support_files = []
+    common_dir = source_dir / 'common' / args.variant
+    if common_dir.is_dir():
+        support_files.extend(sorted(
+            path.relative_to(source_dir).as_posix() for path in common_dir.glob('*.c')))
     for support in args.support:
         if not (source_dir / support).is_file():
             raise ValueError(f'--support 不是 --source 下的文件：{support}')
+        rel = Path(support).as_posix()
+        if rel not in support_files:
+            support_files.append(rel)
 
+    snapshot_dirs = list(SNAPSHOT_DIRS)
+    for extra in ('header', 'common', *functions):
+        if (source_dir / extra).is_dir() and extra not in snapshot_dirs:
+            snapshot_dirs.append(extra)
     snapshot_files = {}
-    for directory in SNAPSHOT_DIRS:
+    for directory in snapshot_dirs:
         for path in sorted((source_dir / directory).rglob('*')):
             if path.is_file():
                 snapshot_files[path.relative_to(source_dir).as_posix()] = path
     if not snapshot_files:
-        raise ValueError(f'--source 下没有 {"/".join(SNAPSHOT_DIRS)} 内容')
+        raise ValueError(f'--source 下没有 {"/".join(snapshot_dirs)} 内容')
     for name in ('README.md', 'COPYING.LIB'):
         if (source_dir / name).is_file():
             snapshot_files[name] = source_dir / name
@@ -245,7 +274,7 @@ def build(args):
             dependencies[obj.name] = before
             core_choice[label] = core_rel
     support_objects = []
-    for support in args.support:
+    for support in support_files:
         rel = Path(support).as_posix()
         label = 'support-' + Path(rel).stem
         flags = list(FLAGS) + ['-mrvv-max-lmul=m1'] + defines
@@ -276,7 +305,7 @@ def build(args):
         'variant': args.variant, 'source': str(source_dir),
         'functions': functions, 'lmuls': list(args.lmuls), 'cells': args.cells,
         'lto': False, 'flags': list(FLAGS), 'defines': dict(args.define),
-        'support': [Path(item).as_posix() for item in args.support],
+        'support': list(support_files),
         'core_units': core_choice,
         'archive': info, 'members': [p.name for p in members],
         'objects': {p.name: sha256(p) for p in members},

@@ -13,6 +13,7 @@
 import argparse
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -97,6 +98,22 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual([core for _m, _e, core in plan],
                          ['kernels/cosf/glibc.c', 'kernels/cosf/glibc_m2.c'])
 
+    def test_function_first_layout_preferred(self):
+        """``<fn>/<variant>-<fn>_m<L>.c`` 优先于 kernel-first 入口，且无 core。"""
+        (self.root / 'cosf').mkdir()
+        for lmul in (1, 2):
+            (self.root / 'cosf' / f'glibc-cosf_m{lmul}.c').write_text('int x;\n')
+        plan = builder.entry_plan(self.root, 'glibc', 'cosf', (1, 2))
+        self.assertEqual([entry for _m, entry, _c in plan],
+                         ['cosf/glibc-cosf_m1.c', 'cosf/glibc-cosf_m2.c'])
+        self.assertEqual([core for _m, _e, core in plan], [None, None])
+
+    def test_missing_entry_names_both_layouts(self):
+        with self.assertRaises(ValueError) as caught:
+            builder.entry_plan(self.root, 'glibc', 'cosf', (1,))
+        self.assertIn('cosf/glibc-cosf_m1.c', str(caught.exception))
+        self.assertIn('entries/cosf/glibc_m1.c', str(caught.exception))
+
     def test_output_must_be_new_and_outside_source(self):
         for lmul in (1,):
             (self.root / 'entries' / 'cosf' / f'glibc_m{lmul}.c').write_text('int x;\n')
@@ -173,6 +190,40 @@ ENTRY_M2_FIXED = """#include <riscv_vector.h>
 __attribute__((riscv_vector_cc)) vfloat32m2_t _ZGV2N4v_cosf(vfloat32m2_t x) { return x; }
 int stub_m2_marker(void) { return 1; }
 """
+
+
+# 源内共用常量表：``common/<variant>/*.c`` 自动编成 support 对象。
+COMMON_TABLE = """const float stub_cosf_table[2] = {1.0f, 2.0f};
+"""
+ENTRY_COMMON = """#include <riscv_vector.h>
+extern const float stub_cosf_table[2];
+__attribute__((riscv_vector_cc)) vfloat32m1_t _ZGV1Nxv_cosf(vfloat32m1_t x)
+{
+  size_t vl = __riscv_vsetvlmax_e32m1();
+  vfloat32m1_t k = __riscv_vfmv_v_f_f32m1(stub_cosf_table[0], vl);
+  return __riscv_vfadd_vv_f32m1(x, k, vl);
+}
+"""
+
+
+@unittest.skipIf(TOOLS is None, '需要本机 RV64 工具链才能编译对象')
+class CommonSupportTests(unittest.TestCase):
+    """``common/<variant>/*.c`` 是每源共用纯常量表单元，自动进 support 对象。"""
+
+    def test_common_dir_is_compiled_as_support(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'algo-migration'
+            (root / 'cosf').mkdir(parents=True)
+            (root / 'common' / 'stub').mkdir(parents=True)
+            (root / 'common' / 'stub' / 'stub-cosf-tables.c').write_text(
+                COMMON_TABLE, encoding='utf-8')
+            (root / 'cosf' / 'stub-cosf_m1.c').write_text(ENTRY_COMMON, encoding='utf-8')
+            out = Path(tmp) / 'out'
+            builder.build(_args(root, out, lmuls=(1,), variant='stub'))
+            manifest = json.loads((out / 'manifest.json').read_text(encoding='utf-8'))
+            self.assertEqual(manifest['support'], ['common/stub/stub-cosf-tables.c'])
+            self.assertEqual(manifest['support_objects'], ['support-stub-cosf-tables.o'])
+            self.assertEqual(manifest['members'][0], 'support-stub-cosf-tables.o')
 
 
 class SplitGateTests(unittest.TestCase):

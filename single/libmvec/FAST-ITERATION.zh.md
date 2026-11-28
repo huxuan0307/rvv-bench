@@ -78,7 +78,7 @@ python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
 # ① 候选归档：一函数一格一个入口 TU，符号校验 + 快照 + manifest
 python3 -B "$M/build_candidate_archive.py" --gcc "$GCC" \
   --source <候选 algo-migration 目录> --variant glibc --functions cosf --lmuls 1,2,4,8 \
-  --support kernels/common/sincosfvec_data.c --output "$ARCHIVE_OUT"
+  --output "$ARCHIVE_OUT"
 # 打印 ARCHIVE=<路径> 与 SHA256=<值>；失败打印 ARCHIVE_REJECTED <原因> 并返回非零
 
 # ② 单格镜像：只链接候选归档，镜像里只允许出现本格符号
@@ -88,9 +88,11 @@ python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA"
   --math-archive "$ARCHIVE_OUT/libmvec-glibc.a"
 ```
 
-- 入口布局：`entries/<fn>/<variant>_m<L>.c` 必须存在；核心 `kernels/<fn>/<variant>_m<L>.c`
-  优先、`kernels/<fn>/<variant>.c` 兜底；`kernels/common/**` 随快照一起复制，入口里的相对
-  include 因此在快照内可解析。
+- 入口布局（新）：`<fn>/<variant>-<fn>_m<L>.c` 优先且必须自包含；每条格文件只 include
+  `../header/<variant>.h`。`header/<variant>.h` 与 `common/<variant>/*.c` 随快照复制，
+  `common/<variant>/*.c`（纯常量表单元）自动编成 support 对象并排在归档最前，不需要
+  `--support`；旧布局 `entries/<fn>/<variant>_m<L>.c` + `kernels/<fn>/` 仅在函数优先文件
+  不存在时兜底（`kernels/common/**` 仍随快照复制，供旧入口的相对 include 解析）。
 - 符号契约：请求格必须有且只有一个已定义的 `_ZGV{L}Nxv_<fn>`（`FUNC GLOBAL` 且带
   `[VARIANT_CC]`）；归档里出现**未请求** LMUL 的 `_ZGV{L}Nxv_<fn>` 直接拒收（防错格）；
   同 TU 额外导出的 fixed/masked 入口与内部符号只记录、不报错。
