@@ -10,7 +10,7 @@
 | 构建安装版 libmvec 吞吐镜像 | [script/build.py](script/build.py) | `--prefix`、`--data-dir`、`--case`、`--profile`、`--output`；冻结测试源码、oracle、ELF/BIN 与 manifest；不运行测试 |
 | 构建 glibc 来源候选库 | [script/build_oldarchive.py](script/build_oldarchive.py) | `--prefix`、`--source <algo-migration目录>`、`--output`、`--functions`、`--variant`；候选实验，不说明当前公开 libmvec 精度 |
 | 构建 ARM 四函数实验候选 | [script/migration/build_archive.py](script/migration/build_archive.py) | `--variant arm`、`--gcc`、`--output`；只产生显式替换归档，见[来源与限制](algo-migration/README.md) |
-| 构建 cosf 九源候选归档 | [script/migration/build_candidate_archive.py](script/migration/build_candidate_archive.py) | `--variant <来源>`、`--source single/libmvec/algo-migration`、`--functions cosf`、`--lmuls 1,2,4,8`、`--gcc`、`--output`；函数优先布局，`common/<来源>/*.c` 自动编成 support 对象；产出 `libmvec-<来源>.a` 与 `manifest.json`，只编译不运行 |
+| 构建 cosf 九源候选归档 | [script/migration/build_candidate_archive.py](script/migration/build_candidate_archive.py) | `--variant <来源>`、`--source single/libmvec/algo-migration`、`--functions cosf`（或 `expf`）、`--lmuls 1,2,4,8`、`--gcc`、`--output`；函数优先布局，`common/<来源>/*.c` 自动编成 support 对象；产出 `libmvec-<来源>.a` 与 `manifest.json`，只编译不运行 |
 | NEMU 功能预检 / gsim 周期测量 | [script/run.py](script/run.py) | `nemu`/`gsim` 子命令、`--manifest`、`--output`；gsim 会启动仿真，须显式 `--emu`、`--reference`、`--dramsim3-ini` |
 | 严格采集与审计 | [script/collect.py](script/collect.py) | `--run`、`--require-complete`；写 `reports/samples.csv`、`groups.csv`、`results.csv` 等；不启动仿真 |
 | 已验收吞吐 CSV 比较 | [script/perf_compare.py](script/perf_compare.py) | 同标签/九模式/十轮 steady；v3 软件门槛、v2 历史口径；单次比较不替代独立复跑 |

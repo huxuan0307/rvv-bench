@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """直接入口输出采集：七函数全量五 frm 观察/限额 RNE，四函数 Nx 限额 RNE，
-以及按需（opt-in）的 cosf f32 VLA 单格采集（语料来自冻结精度语料头）。
+以及按需（opt-in）的 cosf/expf f32 VLA 单格采集（语料来自冻结精度语料头）。
 
-cosf 模式与其它函数分开：采集语料顺序、sample_id、期望 lane 数由冻结语料头
-与 COP 决定；输出 lanes.csv.gz / coverage.csv / COMPLETE.csv 直接满足
-script/accuracy/mpfr_accuracy.py --cell-gate 的消费契约（judge 仍独立现算
-MPFR 真值，不读 collector 的 ref，空 ref 不写零）。
+cosf/expf 单格模式与其它函数分开：采集语料顺序、sample_id、期望 lane 数由
+冻结语料头、按函数注册的数组名/入口符号与 COP 决定；输出 lanes.csv.gz /
+coverage.csv / COMPLETE.csv 直接满足 script/accuracy/mpfr_accuracy.py
+--cell-gate 的消费契约（judge 仍独立现算 MPFR 真值，不读 collector 的 ref，
+空 ref 不写零）。cosf 附加语料目录内的 manifest 与语义表；expf 复用既有
+expf-unit.h 语料与 tests/unit/batch01_unit.c 冻结语义输入（judge 用
+--semantics 显式指定后者）。
 """
 from __future__ import annotations
 import argparse
@@ -43,19 +46,31 @@ FUNCTIONS = ACCURACY_LEGACY_FUNCTIONS
 # Migrated four-function path: Nx m1/m2 only, fixed 1024-sample MPFR oracle
 # headers pinned with the same b013a71 SHA256 values as mpfr_accuracy.py.
 EXTRA_FUNCTIONS = ACCURACY_EXTRA_FUNCTIONS
-# Opt-in f32 VLA Nx cells (cosf).  The installed archive exports only
-# `_ZGV{m}Nxv_cosf` (variable Nx, unmasked), so a cell is
-# (interface=Nx, LMUL in --lmuls, mask=unmasked) and masked or fixed-N cosf
-# cells are rejected instead of being silently skipped.
+# Opt-in f32 VLA Nx cells (cosf, expf).  The installed archive exports only
+# `_ZGV{m}Nxv_<fn>` (variable Nx, unmasked), so a cell is
+# (interface=Nx, LMUL in --lmuls, mask=unmasked) and masked or fixed-N cells
+# are rejected instead of being silently skipped.
 CELL_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
+# Functions whose cell capture goes through the frozen f32 oracle header.
+CELL_CAPTURE_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
 CELL_LMULS = (1, 2, 4, 8)
 CELL_SEMANTICS = 'cosf-semantics.h'
+# Corpus-shipped semantic tables: only cosf ships one.  expf reuses the frozen
+# unit-corpus table in tests/unit/batch01_unit.c (the collector snapshots it).
+CELL_CORPUS_SEMANTICS = {'cosf': CELL_SEMANTICS}
 # Fixed semantic probe grid for cell runs: one input broadcast across every
 # lane (so a call's aggregated fflags belong to that input) x the four
 # entering-VL states.
 CELL_SEMANTIC_MIXED = 1
 CELL_SEMANTIC_IVS = 4
-CELL_COUNT_MACRO = {'cosf': 'COSF_ACCURACY_COUNT'}
+# Per-function cell knobs: the frozen count macro, the input/reference array
+# names and the four Nx entry symbols the probe calls.
+CELL_SPEC = {
+ 'cosf': dict(count='COSF_ACCURACY_COUNT', x='input_bits', ref='reference_bits',
+              sym=tuple('_ZGV%dNxv_cosf' % lmul for lmul in CELL_LMULS)),
+ 'expf': dict(count='UNIT_COUNT', x='unit_input', ref='unit_reference',
+              sym=tuple('_ZGV%dNxv_expf' % lmul for lmul in CELL_LMULS)),
+}
 CELL_COVERAGE_FIELDS = ('function', 'interface', 'lmul', 'mask', 'segment',
                         'expected_calls', 'observed_calls', 'expected_lanes',
                         'observed_lanes', 'status')
@@ -66,7 +81,11 @@ FIXTURES = {
  # into tests/accuracy/oracles and shipped beside its manifest and SHA256SUMS).
  # limit=0: the historic encoding-step predicate is not defined here; the MPFR
  # RNE truth gate consumes the lanes instead.
- 'cosf': ('cosf-accuracy-corpus.h',8192,0,'b45403b56fe43888ce42de3b88fe63a5345b5b709d407fd1817b2c8d45ba1376')}
+ 'cosf': ('cosf-accuracy-corpus.h',8192,0,'b45403b56fe43888ce42de3b88fe63a5345b5b709d407fd1817b2c8d45ba1376'),
+ # Frozen expf unit corpus: the legitimate existing fixture of the legacy expf
+ # accuracy chain (same name, count and SHA256 as the pre-existing freeze).
+ # limit=2 is the fixture's own historic reference tolerance.
+ 'expf': ('expf-unit.h',100608,2,'d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106')}
 LENGTHS = (1,2,3,4,5,7,8,9,15,16,17,31,65,129,257)
 MAX_INSTR = 1_000_000_000
 NEMU_NUMBER = r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)'
@@ -110,7 +129,8 @@ def selected(text):
 
 
 def array_names(fn):
- if fn in CELL_FUNCTIONS: return ('input_bits',None,'reference_bits')
+ if fn in CELL_CAPTURE_FUNCTIONS:
+  spec=CELL_SPEC[fn]; return (spec['x'],None,spec['ref'])
  if fn in ('sin','cos'): return ('trig_unit_input',None,'trig_unit_'+fn)
  if fn=='pow': return ('powvec_unit_x','powvec_unit_z','powvec_unit_reference')
  if fn in EXTRA_FUNCTIONS:
@@ -136,7 +156,7 @@ def oracle(headers,fn):
 
 
 def semantics(fn,source=None):
- if fn in CELL_FUNCTIONS:
+ if fn in CELL_CORPUS_SEMANTICS:
   # The frozen table lives beside the corpus so the corpus directory is
   # self-contained; the repository copy is byte-identical.
   path=Path(source) if source is not None else HARNESS/'tests/accuracy/oracles'/CELL_SEMANTICS
@@ -211,8 +231,9 @@ def subset(corpus,count):
 def semantic_source(headers,fn):
  # A frozen cell corpus ships its own semantic table; prefer it over the
  # repository copy so the run snapshot is the one the corpus README lists.
- if fn in CELL_FUNCTIONS:
-  path=Path(headers)/CELL_SEMANTICS
+ name=CELL_CORPUS_SEMANTICS.get(fn)
+ if name is not None:
+  path=Path(headers)/name
   if path.is_file(): return path
  return None
 
@@ -235,15 +256,15 @@ def parse_lmuls(text):
  return tuple(values)
 
 
-def cell_case_lines(path,pairs,lmuls,samples,count_macro=CELL_COUNT_MACRO['cosf']):
- sym=('_ZGV1Nxv_cosf','_ZGV2Nxv_cosf','_ZGV4Nxv_cosf','_ZGV8Nxv_cosf')
- lines=[f'#include "{path.resolve()}"','#define FN_TEXT "cosf"','#define SINGLE 1','#define BINARY 0',
+def cell_case_lines(fn,path,pairs,lmuls,samples):
+ spec=CELL_SPEC[fn]
+ lines=[f'#include "{path.resolve()}"',f'#define FN_TEXT "{fn}"','#define SINGLE 1','#define BINARY 0',
         '#define KIND 0','#define NX_ONLY 1','#define CANONICAL_VL 1',
         f'#define LMUL_BITS {lmuls_mask(lmuls)}u',
         f'#define SEMANTIC_MIXED {CELL_SEMANTIC_MIXED}',f'#define SEMANTIC_IVS {CELL_SEMANTIC_IVS}',
-        f'#define ORACLE_COUNT {count_macro}','#define ORACLE_LIMIT 0',
-        '#define ORACLE_X input_bits','#define ORACLE_REF reference_bits']
- for i,name in enumerate(sym): lines.append(f'#define NX{i+1} {name}')
+        f'#define ORACLE_COUNT {spec["count"]}',f'#define ORACLE_LIMIT {FIXTURES[fn][2]}',
+        f'#define ORACLE_X {spec["x"]}',f'#define ORACLE_REF {spec["ref"]}']
+ for i,name in enumerate(spec['sym']): lines.append(f'#define NX{i+1} {name}')
  if samples is not None: lines.append(f'#define SAMPLE_COUNT {samples}')
  lines.append('static const uint32_t semantic[][2]={'+','.join('{0x%xU,0x%xU}'%pair for pair in pairs)+'};')
  return lines
@@ -251,13 +272,13 @@ def cell_case_lines(path,pairs,lmuls,samples,count_macro=CELL_COUNT_MACRO['cosf'
 
 def case_header(dest,headers,fn,samples=None,nx_only=False,lmuls=None):
  path=Path(headers)/FIXTURES[fn][0]
- if fn in CELL_FUNCTIONS:
+ if fn in CELL_CAPTURE_FUNCTIONS:
   if not nx_only: raise ValueError(f'{fn} 采集必须 --nx-only：该库只有 Nx 入口')
   if not lmuls: raise ValueError(f'{fn} 采集缺少 LMUL 列表')
   if samples is None: raise ValueError(f'{fn} 采集需要 --samples 限额 RNE')
   if any(c in str(path.resolve()) for c in ('"','\n','\\')): raise ValueError('oracle 路径不能安全写入 C 头')
   _,pairs=semantics(fn,semantic_source(headers,fn))
-  lines=cell_case_lines(path,pairs,lmuls,sample_count(fn,samples))
+  lines=cell_case_lines(fn,path,pairs,lmuls,sample_count(fn,samples))
   Path(dest).write_text('\n'.join(lines)+'\n',encoding='ascii')
   return
  if any(c in str(path.resolve()) for c in ('"','\n','\\')): raise ValueError('oracle 路径不能安全写入 C 头')
@@ -332,15 +353,15 @@ def run(args):
  extras=[f for f in fs if f in EXTRA_FUNCTIONS]
  cell_fs=[f for f in fs if f in CELL_FUNCTIONS]; lmuls=None
  if cell_fs:
-  if len(fs)!=1: raise ValueError('cosf 必须单独采集：--functions cosf')
-  if not args.nx_only: raise ValueError('cosf 采集需要 --nx-only（该库只有 Nx 入口）')
-  if samples is None: raise ValueError('cosf 采集需要 --samples 限额 RNE')
+  if len(fs)!=1: raise ValueError('f32 单格必须单独采集：--functions <函数>')
+  if not args.nx_only: raise ValueError(f'{fs[0]} 采集需要 --nx-only（该库只有 Nx 入口）')
+  if samples is None: raise ValueError(f'{fs[0]} 采集需要 --samples 限额 RNE')
   lmuls=parse_lmuls(args.lmuls)
- elif args.lmuls is not None: raise ValueError('--lmuls 只用于 f32 单格采集（cosf）')
+ elif args.lmuls is not None: raise ValueError('--lmuls 只用于 f32 单格采集（cosf/expf）')
  if args.nx_only and samples is None: raise ValueError('--nx-only 只用于 --samples 限额 RNE 采集')
  if extras and not args.nx_only: raise ValueError('四函数必须显式 --nx-only 且只采 Nx m1/m2')
  if args.nx_only and any(f not in EXTRA_FUNCTIONS+CELL_FUNCTIONS for f in fs):
-  raise ValueError('--nx-only 当前只接 atan/atan2/acos/log10 和 cosf')
+  raise ValueError('--nx-only 当前只接 atan/atan2/acos/log10 和 cosf/expf')
  if bool(args.nemu)==bool(args.build_only): raise ValueError('必须二选一：--build-only 或显式 --nemu')
  if args.nemu and (not args.timeout or args.timeout<=0 or not args.max_instr or not 1<=args.max_instr<=MAX_INSTR):
   raise ValueError(f'NEMU 运行需要正 --timeout 和 1..{MAX_INSTR} --max-instr（本次总预算）')
@@ -444,7 +465,7 @@ def run(args):
  print('仅构建，未仿真；不是测试通过' if args.build_only else 'NEMU 进程已结束；仍须使用 analyze 核验完整记录与 GOOD TRAP')
 
 
-def expected_groups(fn,iface,m,vlenb,corpus,sem,oracle_count=None,semantic_mixed=2,semantic_ivs=4):
+def expected_groups(fn,iface,m,vlenb,corpus,sem,oracle_count=None,semantic_mixed=2,semantic_ivs=4,cells=False):
  xs,zs,_=corpus; count=len(xs); width=4 if fn in ('logf','expf')+CELL_FUNCTIONS else 8
  full=m*vlenb//width; p=li=0
  total=count if oracle_count is None else oracle_count
@@ -459,7 +480,7 @@ def expected_groups(fn,iface,m,vlenb,corpus,sem,oracle_count=None,semantic_mixed
   emit=min(n,count-p)
   # Cell collection enters with the full VL so every emitted lane is active;
   # the legacy path keeps the historical rotating entering-vl states.
-  incoming=0 if iface else (full if fn in CELL_FUNCTIONS else (0,1,full-1,full)[li%4])
+  incoming=0 if iface else (full if cells else (0,1,full-1,full)[li%4])
   values=[(xs[min(j,count-1)],zs[min(j,count-1)] if zs is not None else 0) for j in range(p,p+n)]
   yield ('C',p,n,emit,incoming,values)
   p+=emit;li+=1
@@ -653,11 +674,14 @@ def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expecte
  corpus=subset(oracle(headers,fn),sample_count(fn,samples));_,sem=semantics(fn,semantic_source)
  width=32 if fn in ('expf','logf')+CELL_FUNCTIONS else 64; digits=width//4
  modes=range(1 if samples is not None else 5)
- cell=fn in CELL_FUNCTIONS
+ # Cell collection is opt-in through --lmuls: without it the same function can
+ # still be analyzed on the generic nine-column path (the caller passes lmuls
+ # only for a cell capture or a cell plan).
+ cell=bool(lmuls) and fn in CELL_FUNCTIONS
  if cell:
   if not lmuls: raise ValueError(f'{fn} 分析缺少 LMUL 列表')
   if list(modes)!=list(range(1)): raise ValueError(f'{fn} 单格采集只允许 RNE（--samples）')
-  if (len(sem),CELL_SEMANTIC_MIXED,CELL_SEMANTIC_IVS)!=(14,1,4): raise ValueError(f'{fn} 语义表或探针档位不符')
+  if (CELL_SEMANTIC_MIXED,CELL_SEMANTIC_IVS)!=(1,4) or not sem: raise ValueError(f'{fn} 语义表或探针档位不符')
  tls=get_record(it,'RA_TLS')
  if len(tls)!=8 or tls[1]!=fn: raise ValueError('TLS 记录缺失或函数不符')
  try: tp,base,anchor,anchor_value,actual,reported=map(int,tls[2:])
@@ -677,7 +701,8 @@ def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expecte
    for rm in modes:
     values=array.array('I' if width==32 else 'Q'); special=[];descriptors=[]
     for spec in expected_groups(fn,iface,m,vlenb,corpus,sem,FIXTURES[fn][1],
-                                CELL_SEMANTIC_MIXED if cell else 2,CELL_SEMANTIC_IVS if cell else 4):
+                                CELL_SEMANTIC_MIXED if cell else 2,
+                                CELL_SEMANTIC_IVS if cell else 4,cell):
      row,ys=parse_group(get_record(it,'RA_GROUP'),fn,iface,m,rm,spec,corpus,width)
      group_writer.writerow(row);total_groups+=1
      # Only corpus groups produce lanes.csv rows; semantic groups write
@@ -782,20 +807,20 @@ def analyze(args):
  plan=read_csv(rd/'plan.csv')
  if len(plan)!=1 or plan[0]['role'] not in ('baseline','candidate') or plan[0]['build_only']!='0': raise ValueError('计划不存在、身份非法或仅构建尚未仿真')
  fs=selected(plan[0]['functions']);headers=Path(plan[0]['headers_dir'])
- cell=any(f in CELL_FUNCTIONS for f in fs);cell_lmuls=None
+ cell=any(f in CELL_FUNCTIONS for f in fs) and bool(plan[0].get('lmuls',''));cell_lmuls=None
  samples=int(plan[0]['samples']) if plan[0]['samples'] else None
  nx_raw=plan[0].get('nx_only','0')
  if nx_raw not in ('0','1'): raise ValueError(f'计划 nx_only 必须为 0 或 1，得到 {nx_raw!r}')
  nx_only=nx_raw=='1'
  if nx_only and samples is None: raise ValueError('计划 --nx-only 缺少 --samples')
- if nx_only and any(f not in EXTRA_FUNCTIONS+CELL_FUNCTIONS for f in fs): raise ValueError('计划 --nx-only 只允许四函数或 cosf')
+ if nx_only and any(f not in EXTRA_FUNCTIONS+CELL_FUNCTIONS for f in fs): raise ValueError('计划 --nx-only 只允许四函数、cosf 或 expf')
  if any(f in EXTRA_FUNCTIONS for f in fs) and not nx_only: raise ValueError('计划四函数缺少 --nx-only')
  if cell:
-  if len(fs)!=1 or not nx_only: raise ValueError('计划 cosf 单格采集必须单独 --nx-only')
+  if len(fs)!=1 or not nx_only: raise ValueError('计划 f32 单格采集必须单独 --nx-only')
   raw=plan[0].get('lmuls','')
   if not raw: raise ValueError('计划缺少单格 LMUL 列表')
   cell_lmuls=parse_lmuls(raw)
- elif plan[0].get('lmuls'): raise ValueError('计划 LMUL 列表只用于 cosf 单格采集')
+ elif plan[0].get('lmuls'): raise ValueError('计划 LMUL 列表只用于 f32 单格采集（cosf/expf）')
  remaining=int(plan[0]['max_instr'])
  if not 1<=remaining<=MAX_INSTR: raise ValueError('计划 NEMU 总预算非法')
  for f in fs: sample_count(f,samples)
@@ -848,9 +873,9 @@ def analyze(args):
  csv_write(output/'summary.csv',stat_fields,stats)
  csv_write(output/'paired.csv',('function','interface','lmul','frm','paired_finite','closer_to_rne_reference','equal_distance','farther_from_rne_reference','nonfinite_unpaired'),paired)
  if cell:
-  if not coverage: raise ValueError('cosf 单格采集没有任何覆盖行')
+  if not coverage: raise ValueError('f32 单格采集没有任何覆盖行')
   for row in coverage:
-   if row['status']!='complete': raise ValueError(f"cosf 采集覆盖不完整: {row['interface']}-m{row['lmul']}/{row['segment']}")
+   if row['status']!='complete': raise ValueError(f"f32 单格采集覆盖不完整: {row['interface']}-m{row['lmul']}/{row['segment']}")
   csv_write(output/'coverage.csv',CELL_COVERAGE_FIELDS,coverage)
  else:
   csv_write(output/'coverage.csv',('function','vlenb','groups','emitted_lanes','corpus_samples'),coverage)
@@ -939,8 +964,8 @@ def main(argv=None):
  r.add_argument('--role',choices=('baseline','candidate'),required=True);r.add_argument('--functions',default=','.join(FUNCTIONS))
  r.add_argument('--build-only',action='store_true');r.add_argument('--nemu',type=Path);r.add_argument('--max-instr',type=int);r.add_argument('--timeout',type=int)
  r.add_argument('--samples',type=int,help='每函数确定性抽取 N 条冻结输入，只采 RNE（省略则全量五模式）')
- r.add_argument('--nx-only',action='store_true',help='四函数 atan/atan2/acos/log10 的真实 Nx m1/m2 限额 RNE，或 cosf 的 Nx 单格采集；必须与 --samples 同用')
- r.add_argument('--lmuls',default=None,help='cosf 单格采集的 LMUL 子集，如 1 或 1,2,4,8（只用于 --nx-only --samples cosf）')
+ r.add_argument('--nx-only',action='store_true',help='四函数 atan/atan2/acos/log10 的真实 Nx m1/m2 限额 RNE，或 cosf/expf 的 Nx 单格采集；必须与 --samples 同用')
+ r.add_argument('--lmuls',default=None,help='f32 单格采集的 LMUL 子集，如 1 或 1,2,4,8（只用于 --nx-only --samples cosf/expf）')
  a=sub.add_parser('analyze',help='核验 NEMU、样本和状态并生成逐 lane CSV、分布及配对统计')
  a.add_argument('--run-dir',type=Path,required=True);a.add_argument('--output-dir',type=Path,required=True)
  c=sub.add_parser('compare',help='基于两个已核验运行按相同样本比较')

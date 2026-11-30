@@ -4,8 +4,8 @@
 覆盖三类规则：
 1. ``build_candidate_archive.py``：布局契约、``--help`` 不落盘、符号校验拒绝
    缺格（错误里必须出现具体符号名）；
-2. ``build.py``：``--math-archive`` 与 ``--split-modes`` 的组合只对 cosf 放开，
-   split 仍要求 grid/LTO/nx；归档缺格时报缺符号而不是静默掉格；
+2. ``build.py``：``--math-archive`` 与 ``--split-modes`` 的组合只对 cosf/expf
+   放开，split 仍要求 grid/LTO/nx；归档缺格时报缺符号而不是静默掉格；
 3. ``runner_common.expected_plan`` + ``compact_csv``：cosf 单模式 csv3 计划与
    单模式 CSV 解析不再只认 sin/exp。
 """
@@ -176,6 +176,29 @@ class SymbolTests(unittest.TestCase):
         self.assertIn('_ZGV1Nxv_cosf', manifest)
         self.assertIn('[VARIANT_CC]'.replace('[', '').replace(']', ''), manifest)
 
+    def test_requested_expf_cells_are_checked_by_symbol(self):
+        """expf 走同一条按格符号校验：请求格必须存在，且必须带向量调用约定。"""
+        root = Path(self.tmp.name) / 'expf-algo'
+        (root / 'entries' / 'expf').mkdir(parents=True)
+        (root / 'entries' / 'expf' / 'stub_m1.c').write_text(ENTRY_EXPF, encoding='utf-8')
+        (root / 'entries' / 'expf' / 'stub_m2.c').write_text(ENTRY_EXPF_M2, encoding='utf-8')
+        out = Path(self.tmp.name) / 'out-expf'
+        builder.build(_args(root, out, lmuls=(1, 2), variant='stub', functions='expf'))
+        manifest = json.loads((out / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(sorted(manifest['symbols']['expf']['cells']),
+                         ['_ZGV1Nxv_expf', '_ZGV2Nxv_expf'])
+        self.assertTrue((out / 'libmvec-stub.a').is_file())
+
+    def test_wrong_function_exports_are_rejected_for_expf(self):
+        """请求 expf 却只导出 cosf 符号：必须点名缺失的 _ZGV1Nxv_expf。"""
+        root = Path(self.tmp.name) / 'wrong-fn'
+        (root / 'entries' / 'expf').mkdir(parents=True)
+        (root / 'entries' / 'expf' / 'stub_m1.c').write_text(ENTRY, encoding='utf-8')
+        with self.assertRaises(ValueError) as caught:
+            builder.build(_args(root, Path(self.tmp.name) / 'out-wrong',
+                                lmuls=(1,), variant='stub', functions='expf'))
+        self.assertIn('_ZGV1Nxv_expf', str(caught.exception))
+
 
 # 最小可用入口：一个请求格 VLA 入口 + 一个同 TU 的 fixed 入口（模拟 glibc 变体）。
 ENTRY = """#include <riscv_vector.h>
@@ -184,6 +207,13 @@ __attribute__((riscv_vector_cc)) vfloat32m1_t _ZGV1N4v_cosf(vfloat32m1_t x) { re
 """
 ENTRY_M2 = """#include <riscv_vector.h>
 __attribute__((riscv_vector_cc)) vfloat32m2_t _ZGV2Nxv_cosf(vfloat32m2_t x) { return x; }
+"""
+# expf 的最小可用入口：只导出请求格 Nx 符号。
+ENTRY_EXPF = """#include <riscv_vector.h>
+__attribute__((riscv_vector_cc)) vfloat32m1_t _ZGV1Nxv_expf(vfloat32m1_t x) { return x; }
+"""
+ENTRY_EXPF_M2 = """#include <riscv_vector.h>
+__attribute__((riscv_vector_cc)) vfloat32m2_t _ZGV2Nxv_expf(vfloat32m2_t x) { return x; }
 """
 # m2 入口只导出 fixed 长度入口，没有请求格的 Nx 符号。
 ENTRY_M2_FIXED = """#include <riscv_vector.h>
@@ -245,7 +275,7 @@ class SplitGateTests(unittest.TestCase):
             argv += ['--' + key.replace('_', '-'), value]
         return argv
 
-    def test_math_archive_with_split_is_cosf_only(self):
+    def test_math_archive_with_split_is_f32_cells_only(self):
         proc = self.run_build(*[part for part in self.base() if part != 'cosf'] + [])
         self.assertNotEqual(proc.returncode, 0)   # 缺 --case 取值，任何非零即可
         for function in ('sin', 'log', 'atan'):
@@ -254,7 +284,16 @@ class SplitGateTests(unittest.TestCase):
             argv += ['--math-archive', '/nonexistent/libmvec-candidate.a']
             proc = self.run_build(*argv)
             self.assertEqual(proc.returncode, 2, proc.stderr)
-            self.assertIn('restricted to --case cosf', proc.stderr)
+            self.assertIn('restricted to --case cosf/expf', proc.stderr)
+        # cosf/expf both pass the combination gate and then fail on the missing
+        # archive, not on the restriction.
+        for function in ('cosf', 'expf'):
+            argv = self.base()
+            argv[argv.index('--case') + 1] = function
+            argv += ['--math-archive', '/nonexistent/libmvec-candidate.a']
+            proc = self.run_build(*argv)
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn('math archive does not exist', proc.stderr)
 
     def test_missing_math_archive_is_rejected(self):
         argv = self.base(math_archive='/nonexistent/libmvec-candidate.a')

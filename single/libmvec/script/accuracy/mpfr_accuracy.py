@@ -53,8 +53,8 @@ FIELDS = ("function", "interface", "lmul", "sample_id", "frm", "x_bits", "z_bits
 # selection metadata; y_bits is the first atan2 operand, x_bits the second.
 CORPUS_FIELDS = ("function", "idx", "class", "y_bits", "x_bits")
 MODES = ("RNE", "RTZ", "RDN", "RUP", "RMM")
-# The baseline registers cosf only; all per-function lists come from the one
-# registry module instead of being copied into this analyzer.
+# The registered binary32 families (cosf, expf) and all per-function lists come
+# from the one registry module instead of being copied into this analyzer.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from function_registry import (  # noqa: E402
     ACCURACY_CELL_FUNCTIONS,
@@ -66,9 +66,9 @@ EXTRA_FUNCTIONS = ACCURACY_EXTRA_FUNCTIONS
 CELL_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
 ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
 # Registration of the true-value MPFR entry point per collected function name.
-# `cosf` is an f32 format, not a separate MPFR function: the B32 Format carries
-# the width and precision, so the oracle is plain mpfr_cos.
-TRUTH_SYMBOL = {"cosf": "cos"}
+# `cosf`/`expf` are IEEE formats, not separate MPFR functions: the B32 Format
+# carries the width and precision, so the oracles are mpfr_cos and mpfr_exp.
+TRUTH_SYMBOL = {"cosf": "cos", "expf": "exp"}
 # Two-real-operand functions: z_bits is the second operand (pow base/exp,
 # atan2 y/x).  The cosf-only baseline has none.
 BINARY = ()
@@ -240,8 +240,8 @@ class MPFR:
             symbol = TRUTH_SYMBOL.get(name, name)
             args = [p, p, p, integer] if name in BINARY else [p, p, integer]
             self.ops[name] = bind("mpfr_" + symbol, args, integer)
-            # cosf's truth is plain mpfr_cos; expose that alias without
-            # registering cos as a separate benchmark function.
+            # cosf/expf bind to plain mpfr_cos/mpfr_exp; expose the alias
+            # without registering cos/exp as separate benchmark functions.
             if symbol != name:
                 self.ops[symbol] = self.ops[name]
         if ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(long) != 8:
@@ -1302,10 +1302,10 @@ def generate_headers_cli(argv):
 
 
 # ---------------------------------------------------------------------------
-# Opt-in f32 VLA Nx cell gate (cosf).
+# Opt-in f32 VLA Nx cell gate (cosf, expf).
 #
 # Scope: one cell = (interface="Nx", LMUL in {1,2,4,8}, mask="unmasked").  The
-# installed archive exports only `_ZGV{m}Nxv_cosf`, so masked and fixed-N cells
+# installed archive exports only `_ZGV{m}Nxv_<fn>`, so masked and fixed-N cells
 # are out of scope and are rejected rather than silently skipped.
 #
 # The gate reads one lanes.csv.gz plus the collector's COMPLETE.csv, re-derives
@@ -1318,9 +1318,9 @@ def generate_headers_cli(argv):
 CELL_THRESHOLDS = (Fraction(1), Fraction(7, 2))
 CELL_THRESHOLD_NAMES = ("1.0", "3.5")
 CELL_MASK = "unmasked"
-# The MPFR entry point each judged name is bound to.  `cosf` is an f32 format,
-# not a separate MPFR function, so the truth comes from plain mpfr_cos.
-CELL_MPFR_SYMBOL = {"cosf": TRUTH_SYMBOL["cosf"]}
+# The MPFR entry point each judged name is bound to.  `cosf`/`expf` are f32
+# formats, not separate MPFR functions, so the truth is plain mpfr_cos/mpfr_exp.
+CELL_MPFR_SYMBOL = {name: TRUTH_SYMBOL[name] for name in CELL_FUNCTIONS}
 # The collector fixes the semantic probe grid for cell runs: single-value
 # broadcast (so a call's aggregated fflags are attributable to one input) over
 # all four entering-VL states.
@@ -1334,7 +1334,23 @@ CELL_IDENTITY_RE = re.compile(r"^[^@]+@(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})@[^@]+
 CELL_CORPUS = {
     "cosf": ("cosf-accuracy-corpus.h", 8192,
              "b45403b56fe43888ce42de3b88fe63a5345b5b709d407fd1817b2c8d45ba1376"),
+    # Frozen expf unit corpus: the legitimate existing fixture of the legacy
+    # expf accuracy chain (100608 points, its own 2-ULP reference tolerance).
+    "expf": ("expf-unit.h", 100608,
+             "d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106"),
 }
+# Frozen array names of the x/reference bit columns (the expf unit corpus uses
+# the legacy unit_input/unit_reference names).
+CELL_CORPUS_ARRAYS = {
+    "cosf": ("input_bits", "reference_bits"),
+    "expf": ("unit_input", "unit_reference"),
+}
+# Corpus-shipped side files.  cosf ships a manifest and its own semantic table;
+# expf has neither, so its manifest is derived from the frozen header and its
+# semantic table comes from the frozen unit source (--semantics).
+CELL_CORPUS_MANIFEST = {"cosf": "cosf-accuracy-manifest.csv"}
+CELL_CORPUS_SEMANTICS = {"cosf": "cosf-semantics.h"}
+# Backwards-compatible names for the cosf corpus side files.
 CELL_MANIFEST = "cosf-accuracy-manifest.csv"
 CELL_SEMANTICS = "cosf-semantics.h"
 CELL_MANIFEST_FIELDS = ("index", "x_bits", "reference_bits", "segment", "expected_kind",
@@ -1372,34 +1388,75 @@ def load_cell_corpus(directory, function):
     if digest_file(path) != digest:
         raise ValueError("frozen accuracy corpus header SHA256 does not match the registered identity: " + name)
     text = path.read_text(encoding="ascii")
-    xs = _c_array(text, "input_bits", count)
-    refs = _c_array(text, "reference_bits", count)
-    manifest_path = directory / CELL_MANIFEST
-    if not manifest_path.is_file():
-        raise ValueError("frozen accuracy corpus manifest is missing: " + str(manifest_path))
-    rows, header = _load_rows(manifest_path)
-    missing = [field for field in CELL_MANIFEST_FIELDS if field not in header]
-    if missing:
-        raise ValueError("accuracy manifest missing columns: " + ",".join(missing))
-    if len(rows) != count:
-        raise ValueError(f"accuracy manifest has {len(rows)} rows, expected {count}")
+    x_name, reference_name = CELL_CORPUS_ARRAYS[function]
+    xs = _c_array(text, x_name, count)
+    refs = _c_array(text, reference_name, count)
+    manifest_name = CELL_CORPUS_MANIFEST.get(function)
     segments, kinds, active = [], [], []
-    for index, row in enumerate(rows):
-        if int(row["index"]) != index:
-            raise ValueError("accuracy manifest indexes are not contiguous")
-        if int(row["x_bits"], 16) != xs[index] or int(row["reference_bits"], 16) != refs[index]:
-            raise ValueError(f"accuracy manifest row {index} disagrees with the corpus header")
-        if row["active"] not in ("0", "1"):
-            raise ValueError(f"accuracy manifest row {index} has an invalid active flag")
-        segments.append(row["segment"])
-        kinds.append(row["expected_kind"])
-        active.append(row["active"] == "1")
+    if manifest_name is None:
+        # No side manifest is frozen for this corpus: derive the per-index
+        # identity from the frozen inputs.  Every point is one frozen-corpus
+        # sample; NaN/Inf inputs are inactive inputs, all finite ones active.
+        segments = ["unit-corpus"] * count
+        kinds = [ieee_kind(x, B32) for x in xs]
+        active = [kind not in ("nan", "inf") for kind in kinds]
+    else:
+        manifest_path = directory / manifest_name
+        if not manifest_path.is_file():
+            raise ValueError("frozen accuracy corpus manifest is missing: " + str(manifest_path))
+        rows, header = _load_rows(manifest_path)
+        missing = [field for field in CELL_MANIFEST_FIELDS if field not in header]
+        if missing:
+            raise ValueError("accuracy manifest missing columns: " + ",".join(missing))
+        if len(rows) != count:
+            raise ValueError(f"accuracy manifest has {len(rows)} rows, expected {count}")
+        for index, row in enumerate(rows):
+            if int(row["index"]) != index:
+                raise ValueError("accuracy manifest indexes are not contiguous")
+            if (int(row["x_bits"], 16) != xs[index]
+                    or int(row["reference_bits"], 16) != refs[index]):
+                raise ValueError(f"accuracy manifest row {index} disagrees with the corpus header")
+            if row["active"] not in ("0", "1"):
+                raise ValueError(f"accuracy manifest row {index} has an invalid active flag")
+            segments.append(row["segment"])
+            kinds.append(row["expected_kind"])
+            active.append(row["active"] == "1")
     return {"x": xs, "reference": refs, "segment": segments, "kind": kinds,
             "active": active, "count": count, "sha256": digest}
 
 
-def load_cell_semantics(directory, function):
-    path = Path(directory) / CELL_SEMANTICS
+def _load_unit_semantics(source):
+    """Frozen f32 semantic inputs of the legacy unit source (#if SINGLE table)."""
+    path = Path(source)
+    if not path.is_file():
+        raise ValueError("frozen unit semantic source is missing: " + str(path))
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"#if SINGLE\nstatic const bits_t special\[\]=\{(.*?)\};",
+                      text, re.S)
+    if not match:
+        raise ValueError("frozen unit semantic table was not found in " + str(source))
+    pairs = []
+    for token in match[1].replace("\n", "").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        number = re.fullmatch(r"(0x[0-9a-fA-F]+|[0-9]+)[uUlL]*", token)
+        if not number:
+            raise ValueError("frozen unit semantic input is not an integer: " + token)
+        pairs.append((int(number[1], 0), 0))
+    if not pairs:
+        raise ValueError("frozen unit semantic table is empty")
+    return path, pairs
+
+
+def load_cell_semantics(directory, function, source=None):
+    name = CELL_CORPUS_SEMANTICS.get(function)
+    if name is None:
+        if not source:
+            raise ValueError(f"{function}: the corpus ships no semantic table; "
+                             "pass --semantics")
+        return _load_unit_semantics(source)
+    path = Path(directory) / name
     if not path.is_file():
         raise ValueError("frozen semantic table is missing: " + str(path))
     text = path.read_text(encoding="utf-8")
@@ -1484,22 +1541,28 @@ def load_cell_lanes(path, function, interfaces, lmuls, samples, total):
     return lanes
 
 
-def cell_semantic_expect(x_bits):
-    """Expected (invalid_flag, domain_errno) for one f32 input of cosf.
+def cell_semantic_expect(x_bits, function="cosf"):
+    """Expected (invalid_flag, domain_errno) for one f32 semantic input.
 
-    C99: cos(+-Inf) is a domain error (EDOM and NV); a signaling NaN raises NV
-    without EDOM; a quiet NaN and every finite input raise nothing. cosf never
-    overflows, so a finite input can never require ERANGE.
+    cosf (C99): cos(+-Inf) is a domain error (EDOM and NV); a signaling NaN
+    raises NV without EDOM; a quiet NaN and every finite input raise nothing.
+    expf: exp(+-Inf) is +Inf/+0 without NV, so only a signaling NaN raises NV,
+    and the vector entry never sets errno (range errors are flag-only here).
     """
     kind = ieee_kind(x_bits, B32)
+    if function == "expf":
+        if kind == "nan":
+            return not (x_bits & (1 << (B32.frac - 1))), False
+        return False, False
     if kind == "inf":
         return True, True
     if kind == "nan":
-        return not (x_bits & (1 << 22)), False
+        return not (x_bits & (1 << (B32.frac - 1))), False
     return False, False
 
 
-def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total):
+def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total,
+                    mpfr=None, precisions=()):
     """Check frm restoration, errno and sticky-flag range against the C contract.
 
     Per-call evidence only: fflags aggregate over the whole call, so the
@@ -1517,7 +1580,7 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
         raise ValueError("groups file is missing columns: " + ",".join(missing))
     nsem = len(semantics)
     counts = {"groups": 0, "state_fail": 0, "flag_fail": 0, "flag_evidence": 0,
-              "errno_evidence": 0, "vl_contract": 0}
+              "errno_evidence": 0, "flag_unresolved": 0, "vl_contract": 0}
     problems = []
     for row in rows:
         counts["groups"] += 1
@@ -1552,6 +1615,25 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
                 problems.append(f"semantic {index} (0x{x:08x}) entered with vl=0 "
                                 f"but raised flags {flags} errno {errno_value}")
             continue
+        if function == "expf":
+            # expf's finite inputs carry the range-exception contract: the
+            # whole aggregated fflags word must equal the required class
+            # (nothing / NV / NX / UF|NX / OF|NX), and the vector entry keeps
+            # errno at its caller value (zero here).
+            expected = _expf_required_flags(mpfr, x, precisions)
+            if expected is None:
+                counts["flag_unresolved"] += 1
+                problems.append(f"semantic {index} (0x{x:08x}) flag class "
+                                f"unresolved for flags {flags}")
+            elif flags != expected:
+                counts["flag_fail"] += 1
+                problems.append(f"semantic {index} (0x{x:08x}) flags {flags} "
+                                f"expected {expected}")
+            if errno_value != 0:
+                counts["state_fail"] += 1
+                problems.append(f"semantic {index} (0x{x:08x}) errno "
+                                f"{errno_value} expected 0")
+            continue
         want_nv, want_edom = cell_semantic_expect(x)
         if invalid != want_nv:
             counts["flag_fail"] += 1
@@ -1562,6 +1644,89 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
             problems.append(f"semantic {index} (0x{x:08x}) errno {errno_value} "
                             f"expected {'EDOM' if want_edom else 0}")
     return counts, problems
+
+
+# exp(+-0) is exactly 1, so expf's only finite-input special cases are the
+# round-to-infinity overflow boundary and the tiny (underflow) region.  RNE
+# rounds a positive value up to +Inf exactly when it is at or above the
+# midpoint between FLT_MAX and 2**128 (the tie picks the even significand).
+EXP_OVERFLOW_THRESHOLD = power2(B32.bias + 1) - power2(B32.bias - B32.frac - 1)
+EXP_FLAG_INVALID = 16
+EXP_FLAG_NX = 1
+EXP_FLAG_UF = 2
+EXP_FLAG_OF = 4
+
+
+def _expf_bounds_state(mpfr, x_bits, precision):
+    """One-precision enclosure: ('overflow'|'underflow'|'ok'|'unknown', lo, hi)."""
+    bounds, _signs, status = mpfr.bounds("expf", x_bits, None, B32, precision)
+    if status in ("mpfr_overflow", "extreme_large_guard"):
+        # exp of any finite binary32 input is positive, so a huge result is a
+        # target-format overflow; a tiny one is below the smallest subnormal.
+        return "overflow", None, None
+    if status in ("mpfr_underflow", "extreme_tiny_guard"):
+        return "underflow", None, None
+    if status != "ok":
+        return "unknown", None, None
+    return "ok", bounds[0], bounds[1]
+
+
+def _expf_truth_state(mpfr, x_bits, precisions):
+    """Classify a finite f32 exp input: overflow / underflow / not_overflow.
+
+    Returns (state, lo, hi).  The enclosure is tightened through the precision
+    ladder before the overflow boundary is called unresolved.
+    """
+    last = (None, None)
+    for precision in precisions:
+        state, lo, hi = _expf_bounds_state(mpfr, x_bits, precision)
+        if state in ("overflow", "underflow"):
+            return state, None, None
+        if state != "ok":
+            continue
+        last = (lo, hi)
+        if lo >= EXP_OVERFLOW_THRESHOLD:
+            return "overflow", lo, hi
+        if hi < EXP_OVERFLOW_THRESHOLD:
+            return "not_overflow", lo, hi
+    return "unresolved", last[0], last[1]
+
+
+def _expf_required_flags(mpfr, x_bits, precisions):
+    """Exact fflags mask a vector expf call must raise for one f32 input.
+
+    RISC-V raises stale-free flags per call: quiet NaN, +-Inf, +-0 and an
+    exactly representable result raise nothing; a signaling NaN raises NV; a
+    finite inexact normal result raises NX; overflow raises OF|NX; a tiny
+    inexact result raises UF|NX.  None means the input cannot be classified
+    decisively at the configured precisions.
+    """
+    kind = ieee_kind(x_bits, B32)
+    if kind == "nan":
+        quiet = bool(x_bits & (1 << (B32.frac - 1)))
+        return 0 if quiet else EXP_FLAG_INVALID
+    if kind in ("inf", "zero"):
+        return 0
+    for precision in precisions:
+        state, lo, hi = _expf_bounds_state(mpfr, x_bits, precision)
+        if state == "overflow":
+            return EXP_FLAG_OF | EXP_FLAG_NX
+        if state == "underflow":
+            return EXP_FLAG_UF | EXP_FLAG_NX
+        if state != "ok":
+            continue
+        if lo >= EXP_OVERFLOW_THRESHOLD:
+            return EXP_FLAG_OF | EXP_FLAG_NX
+        if hi >= EXP_OVERFLOW_THRESHOLD:
+            continue
+        low, high = round_rne_bits(lo, B32), round_rne_bits(hi, B32)
+        if low != high:
+            # The enclosure straddles a rounding boundary: tighten first.
+            continue
+        if ieee_kind(low, B32) in ("zero", "subnormal"):
+            return EXP_FLAG_UF | EXP_FLAG_NX
+        return EXP_FLAG_NX
+    return None
 
 
 def certify_cell(mpfr, function, x_bits, y_bits, precisions):
@@ -1584,11 +1749,24 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
 
     if xkind in ("nan", "inf"):
         quiet = ykind == "nan" and bool(y_bits & (1 << (fmt.frac - 1)))
+        if function == "expf" and xkind == "inf":
+            # exp(+Inf) = +Inf and exp(-Inf) = +0, both without NV; the sign
+            # of the result is the sign the mathematical limit fixes.
+            negative_input = bool(x_bits & fmt.sign)
+            if negative_input:
+                ok = ykind == "zero" and not (y_bits & fmt.sign)
+                return finish("n/a", "n/a", "pass" if ok else "fail",
+                              "negative_inf_expected_positive_zero" if ok else
+                              "negative_inf_output_not_positive_zero")
+            ok = ykind == "inf" and not (y_bits & fmt.sign)
+            return finish("n/a", "n/a", "pass" if ok else "fail",
+                          "positive_inf_expected_positive_inf" if ok else
+                          "positive_inf_output_not_positive_inf")
         return finish("n/a", "n/a", "pass" if quiet else "fail",
                       f"{xkind}_expected_qnan" if quiet else f"{xkind}_output_not_qnan")
 
     if xkind == "zero":
-        # cos(+/-0) is exactly 1 in every rounding mode; the zero sign is
+        # cos/exp(+/-0) is exactly 1 in every rounding mode; the zero sign is
         # irrelevant to the result and is not a semantic failure.
         if ykind in ("normal", "subnormal", "zero"):
             error = abs(ieee_fraction(y_bits, fmt) - 1) / _ulp_spacing(Fraction(1), fmt)
@@ -1599,6 +1777,28 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
             return finish(numeric10, numeric35, "pass" if exact else "fail",
                           "zero_input_exact_one" if exact else "zero_input_not_one")
         return finish("unresolved", "unresolved", "fail", "zero_input_nonfinite_output")
+
+    if function == "expf":
+        # A finite expf input whose exact result rounds to infinity must return
+        # +Inf.  Without this branch the generic finite-truth rule below would
+        # reject every legitimate overflow lane.
+        state, _lo, _hi = _expf_truth_state(mpfr, x_bits, precisions)
+        if state == "overflow":
+            # The exact result rounds to +Inf under RNE.
+            ok = ykind == "inf" and not (y_bits & fmt.sign)
+            return finish("n/a", "n/a", "pass" if ok else "fail",
+                          "overflow_expected_positive_inf" if ok else
+                          "overflow_output_not_positive_inf")
+        if state == "underflow":
+            # MPFR underflow here means the exact result is far below the
+            # smallest binary32 subnormal, so RNE requires +0 exactly.
+            ok = ykind == "zero" and not (y_bits & fmt.sign)
+            return finish("n/a", "n/a", "pass" if ok else "fail",
+                          "tiny_truth_expected_positive_zero" if ok else
+                          "tiny_truth_output_not_positive_zero")
+        if state == "unresolved":
+            return finish("unresolved", "unresolved", "unresolved",
+                          "overflow_class_unresolved")
 
     if ykind not in ("normal", "subnormal", "zero"):
         return finish("fail", "fail", "fail", "finite_truth_nonfinite_output")
@@ -1751,8 +1951,12 @@ def cell_main(argv):
     parser.add_argument("--cell-gate", action="store_true", required=True)
     parser.add_argument("--complete", required=True, help="collector COMPLETE.csv")
     parser.add_argument("--oracle-dir", required=True, help="frozen accuracy corpus directory")
+    parser.add_argument("--semantics",
+                        help="frozen semantic-input source for a corpus that ships no "
+                             "semantic table (expf: tests/unit/batch01_unit.c)")
     parser.add_argument("--groups", help="collector groups.csv.gz for state/flags evidence")
-    parser.add_argument("--functions", default="cosf")
+    parser.add_argument("--functions", default=CELL_FUNCTIONS[0],
+                        help="judged f32 function; one per run")
     parser.add_argument("--interfaces", default="Nx")
     parser.add_argument("--lmuls", required=True, help="judged LMULs, e.g. 1 or 1,2,4,8")
     parser.add_argument("--samples", type=int, required=True)
@@ -1816,21 +2020,23 @@ def cell_main(argv):
         if args.samples > corpus["count"]:
             raise ValueError(f"--samples {args.samples} exceeds the frozen corpus "
                              f"({corpus['count']} points)")
-        semantics_path, semantics = load_cell_semantics(args.oracle_dir, function)
+        semantics_path, semantics = load_cell_semantics(args.oracle_dir, function,
+                                                       args.semantics)
         complete = load_cell_complete(args.complete, lane_sha, function, interfaces,
                                      lmuls, args.samples)
         lanes = load_cell_lanes(args.lanes, function, interfaces, lmuls, args.samples,
                                 corpus["count"])
+        mpfr = MPFR(args.mpfr_library)
         state = None
         if args.groups:
             state, problems = load_cell_state(args.groups, function, semantics, interfaces,
-                                              lmuls, args.samples, corpus["count"])
+                                              lmuls, args.samples, corpus["count"],
+                                              mpfr=mpfr, precisions=precisions)
             for line in problems[:20]:
                 print("# state " + line, file=sys.stderr)
         else:
             problems = []
             print("# no --groups: frm/flags/errno state evidence is not gated", file=sys.stderr)
-        mpfr = MPFR(args.mpfr_library)
         print(f"# cell_gate mpfr_library={mpfr.path} mpfr_version={mpfr.version} "
               f"truth=mpfr_{CELL_MPFR_SYMBOL[function]}", file=sys.stderr)
         print(f"# lane_sha256={lane_sha} corpus_sha256={corpus['sha256']} "
@@ -1862,12 +2068,14 @@ def cell_main(argv):
             # frm restoration, errno and the per-class flag contract are gated;
             # an entering vl of 0 that still raises is recorded as vl_contract
             # evidence, because the installed Nx entries select VLMAX inside.
-            state_status = "pass" if (state["state_fail"] == 0 and state["flag_fail"] == 0) else "fail"
+            state_status = "pass" if (state["state_fail"] == 0
+                                      and state["flag_fail"] == 0
+                                      and state["flag_unresolved"] == 0) else "fail"
             with (args.out_dir / "state-check.tsv").open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
                 writer.writerow(("check", "count"))
                 for key in ("groups", "state_fail", "flag_fail", "flag_evidence",
-                            "errno_evidence", "vl_contract"):
+                            "errno_evidence", "flag_unresolved", "vl_contract"):
                     writer.writerow((key, state[key]))
                 writer.writerow(("status", state_status))
         for row in summary:
@@ -1937,7 +2145,8 @@ def main(argv=None):
             raise ValueError("precisions must strictly increase and each be in [64,16384]")
         functions = parse_selection(args.functions, ALL_FUNCTIONS, "functions")
         if any(function in CELL_FUNCTIONS for function in functions):
-            raise ValueError("cosf is judged by --cell-gate, not by the legacy nine-column analyzer")
+            raise ValueError(f"{'/'.join(CELL_FUNCTIONS)} are judged by --cell-gate, "
+                             "not by the legacy nine-column analyzer")
         interfaces = parse_selection(args.interfaces, ("Nx", "array"), "interfaces")
         lmuls = parse_selection(args.lmuls, ("1", "2"), "LMULs")
         threshold = None

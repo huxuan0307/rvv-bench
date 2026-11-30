@@ -640,9 +640,9 @@ def audit_noop(objdump, nm, path, outdir, label):
 # All paired registrations come from the one registry module.
 PAIRED_DEFAULT_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
 PAIRED_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
-# binary32 (SEW=32) families of the paired protocol.  The baseline registers
-# cosf: its frozen ABI is the four VLA-unmasked entries _ZGV{L}Nxv_cosf
-# (LMUL m1/m2/m4/m8), one vector argument and no vl.
+# binary32 (SEW=32) families of the paired protocol.  The registered families
+# are cosf and expf: their frozen ABI is the four VLA-unmasked entries
+# _ZGV{L}Nxv_<fn> (LMUL m1/m2/m4/m8), one vector argument and no vl.
 PAIRED_F32_FUNCTIONS = REGISTERED_PAIRED_F32_FUNCTIONS
 # Families that register latency probes only: their four-stream throughput twin
 # is out of scope for the K=1 dependency-chain measurement.
@@ -691,11 +691,11 @@ PAIRED_CASE_DIMS = (("m1", "fixed", False), ("m1", "scalable", False),
                     ("m4", "fixed", True), ("m4", "scalable", True),
                     ("m8", "fixed", False), ("m8", "scalable", False),
                     ("m8", "fixed", True), ("m8", "scalable", True))
-# 自动向量化用例只对注册表列出的函数开放；cosf 基线不注册 auto 家族。
+# 自动向量化用例只对注册表列出的函数开放；基线不注册 auto 家族。
 PAIRED_AUTO_FUNCTIONS = REGISTERED_PAIRED_AUTO_FUNCTIONS
-# cosf registers only the VLA-unmasked cell of each LMUL: the candidate archive
-# defines _ZGV{L}Nxv_cosf (one vector argument, no vl) and no fixed or masked
-# entry, so other cells would not even link.
+# The binary32 families register only the VLA-unmasked cell of each LMUL: the
+# candidate archive defines _ZGV{L}Nxv_<fn> (one vector argument, no vl) and no
+# fixed or masked entry, so other cells would not even link.
 PAIRED_F32_VLA_DIMS = (("m1", "scalable", False), ("m2", "scalable", False),
                        ("m4", "scalable", False), ("m8", "scalable", False))
 
@@ -1139,7 +1139,10 @@ def build_paired(args):
     scal_m2 = vlen // 32
     # SEW=32: one LMUL step doubles the lane count, so m1..m8 = vlen/32 .. vlen/4.
     f32_m1, f32_m2, f32_m4, f32_m8 = vlen // 32, vlen // 16, vlen // 8, vlen // 4
-    group_defs = [f"-DPAIRED_GROUP_{fn.upper()}" for fn in functions]
+    # The paired table is generated from the registry, so a build that compiles
+    # only some functions must tell paired_main.c to drop the other rows.
+    group_defs = [f"-DPAIRED_SKIP_{fn}" for fn in PAIRED_FUNCTIONS
+                  if fn not in functions]
     if args.calib:
         group_defs.append("-DPAIRED_GROUP_CALIB")
     knobs = [

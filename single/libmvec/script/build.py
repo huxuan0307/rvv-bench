@@ -78,8 +78,8 @@ def main():
                         help='direct kernels call Nx vector ABI (default) or array ABI')
     parser.add_argument('--split-modes',action='store_true',
                         help='one image per (function, grid mode); cells are independent and only '
-                             'built when the archive defines that cell symbol (--case cosf also '
-                             'accepts --math-archive)')
+                             'built when the archive defines that cell symbol (--case cosf/expf '
+                             'also accept --math-archive)')
     parser.add_argument('--modes',type=lambda s:[m.strip() for m in s.split(',') if m.strip()],
                         help='with --split-modes: build only these measurement modes')
     parser.add_argument('--max-lmul',choices=['2','8'],default='8',
@@ -92,12 +92,12 @@ def main():
     if a.modes and not a.split_modes: parser.error('--modes requires --split-modes')
     if a.split_modes and (set(a.case)-set(FUNCS) or a.profile!='grid' or not a.lto or a.direct_interface!='nx'):
         parser.error('--split-modes requires frozen corpus functions, grid, LTO and the Nx ABI')
-    # --math-archive + --split-modes is only released for the cosf candidate
-    # chain: one archive per (candidate, cell), so the split image must link a
-    # replacement archive instead of the installed libmvec.  sin/exp keep the
-    # installed-library-only rule; every other function keeps it too.
-    if a.split_modes and a.math_archive and set(a.case)!={'cosf'}:
-        parser.error('--math-archive with --split-modes is restricted to --case cosf')
+    # --math-archive + --split-modes is released for the f32 candidate chains
+    # (cosf, expf): one archive per (candidate, cell), so the split image must
+    # link a replacement archive instead of the installed libmvec.  sin/exp keep
+    # the installed-library-only rule; every other function keeps it too.
+    if a.split_modes and a.math_archive and not set(a.case)<={'cosf','expf'}:
+        parser.error('--math-archive with --split-modes is restricted to --case cosf/expf')
     if a.math_archive:
         a.math_archive=a.math_archive.resolve()
         if not a.math_archive.is_file(): parser.error('math archive does not exist')

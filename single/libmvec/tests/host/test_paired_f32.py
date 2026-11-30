@@ -1,8 +1,9 @@
-"""binary32 (cosf) paired case table, header contract and seed parsing.
+"""binary32 (cosf, expf) paired case table, header contract and seed parsing.
 
 The tests are host-only: no simulator, no toolchain.  They pin the mapping
-between the frozen cosf corpus, the four VLA-unmasked cells, the PAIR_PROBE_MASK
-bits of paired_probe_f32.inc and the manifest knobs that paired_parse checks.
+between the frozen binary32 corpus, the four VLA-unmasked cells, the
+PAIR_PROBE_MASK bits of paired_probe_f32.inc and the manifest knobs that
+paired_parse checks.
 """
 from datetime import datetime
 import os
@@ -18,6 +19,8 @@ import paired_parse as wire
 
 COSF_PROBES = ('m1_scalable_unmasked', 'm2_scalable_unmasked',
                'm4_scalable_unmasked', 'm8_scalable_unmasked')
+EXPF_PROBES = COSF_PROBES
+F32_PROBE_MASK = (1 << 1) | (1 << 5) | (1 << 10) | (1 << 14)
 
 
 def fnv(values):
@@ -28,10 +31,10 @@ def fnv(values):
 
 
 class CaseTableTests(unittest.TestCase):
-    def cases(self, vlen=128):
+    def cases(self, function='cosf', vlen=128):
         args = builder.argparse.Namespace(only_case='', modes='latency',
                                           vlen=vlen, calib=False)
-        return builder.pair_cases(['cosf'], args)[0]
+        return builder.pair_cases([function], args)[0]
 
     def test_four_vla_unmasked_cells_only(self):
         cases = self.cases()
@@ -45,9 +48,29 @@ class CaseTableTests(unittest.TestCase):
         for case in cases:
             self.assertEqual(case['modes'], ['latency'])
 
+    def test_expf_registers_the_same_four_cells(self):
+        cases = self.cases('expf')
+        self.assertEqual([case['probe'] for case in cases], list(EXPF_PROBES))
+        self.assertEqual([case['case'] for case in cases],
+                         ['expf|m1|scalable|unmasked', 'expf|m2|scalable|unmasked',
+                          'expf|m4|scalable|unmasked', 'expf|m8|scalable|unmasked'])
+        self.assertEqual({case['function'] for case in cases}, {'expf'})
+        self.assertEqual([case['lanes'] for case in cases], [4, 8, 16, 32])
+        for lmul, lanes in zip(('m1', 'm2', 'm4', 'm8'), (4, 8, 16, 32)):
+            self.assertEqual(builder.pair_callee('expf', lmul, 'scalable', False),
+                             f'_ZGV{lmul[1]}Nxv_expf')
+        self.assertEqual(builder.pair_probe_mask(set(EXPF_PROBES)), F32_PROBE_MASK)
+        specs = builder.pair_audit_specs('expf', set(EXPF_PROBES))
+        self.assertEqual(sorted(specs), sorted(
+            f'probe_expf_{name}' for name in EXPF_PROBES))
+        self.assertEqual(specs['probe_expf_m8_scalable_unmasked']['callee'],
+                         '_ZGV8Nxv_expf')
+        self.assertEqual(builder.pair_defaults(['expf'])[0],
+                         builder.PAIRED_F32_UNARY_DEFAULT_N)
+
     def test_lane_counts_follow_sew32_and_vlen(self):
         self.assertEqual([case['lanes'] for case in self.cases()], [4, 8, 16, 32])
-        self.assertEqual([case['lanes'] for case in self.cases(256)],
+        self.assertEqual([case['lanes'] for case in self.cases(vlen=256)],
                          [8, 16, 32, 64])
 
     def test_callee_is_one_argument_vla_entry(self):
@@ -61,8 +84,7 @@ class CaseTableTests(unittest.TestCase):
     def test_probe_mask_matches_the_binary32_table_bits(self):
         # paired_probe_f32.inc gates bit 1/5 m1/m2 and 10/14 m4/m8 scalable
         # unmasked; index 8 (m1_auto) stays clear because cosf has no auto probe.
-        self.assertEqual(builder.pair_probe_mask(set(COSF_PROBES)),
-                         (1 << 1) | (1 << 5) | (1 << 10) | (1 << 14))
+        self.assertEqual(builder.pair_probe_mask(set(COSF_PROBES)), F32_PROBE_MASK)
         self.assertEqual(builder.pair_probe_mask({'m8_scalable_unmasked'}),
                          1 << 14)
 
@@ -135,6 +157,18 @@ class HeaderContractTests(unittest.TestCase):
         builder.validate_paired_header(path, info, function='cosf',
                                        modes='latency')
         limit, prefix = wire.frozen_seeds(path, info, (512, 2), 'cosf', 'latency')
+        self.assertEqual(limit, 4)
+        self.assertEqual(prefix[2]['unary_fnv'],
+                         f'{fnv([0x3f800000, 0x40000000]):x}')
+
+    def test_expf_header_is_accepted(self):
+        # expf shares the binary32 header contract; validate_paired_header adds
+        # no exp-specific seed limit because the r-r bridge only needs finite
+        # seeds and a finite reference.
+        path, info = self.header(name='expf.h')
+        builder.validate_paired_header(path, info, function='expf',
+                                       modes='latency')
+        limit, prefix = wire.frozen_seeds(path, info, (512, 2), 'expf', 'latency')
         self.assertEqual(limit, 4)
         self.assertEqual(prefix[2]['unary_fnv'],
                          f'{fnv([0x3f800000, 0x40000000]):x}')

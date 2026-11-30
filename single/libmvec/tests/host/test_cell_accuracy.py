@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only tests: the opt-in f32 VLA single-cell accuracy chain (cosf).
+"""Host-only tests: the opt-in f32 VLA single-cell accuracy chain (cosf, expf).
 
 两侧都覆盖：采集侧（rounding_accuracy.py）的注册、单 LMUL 选格与坏语料拒绝；
 判定侧（mpfr_accuracy.py）的语料身份钉死、COMPLETE 台账一致性、双阈值同源判定
@@ -34,6 +34,7 @@ r = _load_script('rounding_accuracy', 'accuracy/rounding_accuracy.py')
 m = _load_script('mpfr_accuracy', 'accuracy/mpfr_accuracy.py')
 
 HEADER = 'cosf-accuracy-corpus.h'
+UNIT_HEADER = 'expf-unit.h'
 SANITY_XS = (0x3F000000, 0x3F800000, 0x40490FDB, 0x7F800000)
 
 
@@ -79,14 +80,48 @@ def write_corpus(directory, xs, refs=None, pairs=None, manifest=None):
     return hashlib.sha256(text.encode('ascii')).hexdigest()
 
 
+def expf_corpus_header(xs, refs=None, count=None):
+    refs = list(refs if refs is not None else xs)
+    declared = len(xs) if count is None else count
+
+    def array(name, values):
+        body = ''.join('0x%08xU,' % value for value in values)
+        return 'static const uint32_t %s[UNIT_COUNT]={%s};' % (name, body)
+
+    return ('#ifndef EXPF_UNIT_H\n#define EXPF_UNIT_H\n'
+            '#include <stdint.h>\n#define UNIT_COUNT %du\n#define UNIT_LIMIT 2\n'
+            '%s\n%s\n#endif\n'
+            % (declared, array('unit_input', xs), array('unit_reference', refs)))
+
+
+def unit_semantic_source(pairs):
+    body = ','.join('0x%08xU' % x for x, _z in pairs)
+    return ('#include <stdint.h>\n'
+            '#if SINGLE\nstatic const bits_t special[]={%s};\n#else\n'
+            'static const bits_t special[]={0};\n#endif\n' % body)
+
+
+def write_expf_corpus(directory, xs, refs=None):
+    """Write the synthetic frozen expf unit corpus; returns its header SHA256."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    text = expf_corpus_header(xs, refs)
+    (directory / UNIT_HEADER).write_text(text, encoding='ascii')
+    return hashlib.sha256(text.encode('ascii')).hexdigest()
+
+
 class RegistrationTests(unittest.TestCase):
-    def test_cosf_is_opt_in_only(self):
-        self.assertNotIn('cosf', r.FUNCTIONS)
-        self.assertNotIn('cosf', m.FUNCTIONS)
-        self.assertIn('cosf', r.ALL_FUNCTIONS)
-        self.assertIn('cosf', m.ALL_FUNCTIONS)
-        self.assertEqual(r.CELL_FUNCTIONS, ('cosf',))
+    def test_cosf_and_expf_are_opt_in_only(self):
+        for function in ('cosf', 'expf'):
+            with self.subTest(function=function):
+                self.assertNotIn(function, r.FUNCTIONS)
+                self.assertNotIn(function, m.FUNCTIONS)
+                self.assertIn(function, r.ALL_FUNCTIONS)
+                self.assertIn(function, m.ALL_FUNCTIONS)
+        self.assertEqual(r.CELL_FUNCTIONS, ('cosf', 'expf'))
+        self.assertEqual(r.CELL_CAPTURE_FUNCTIONS, ('cosf', 'expf'))
         self.assertEqual(r.array_names('cosf'), ('input_bits', None, 'reference_bits'))
+        self.assertEqual(r.array_names('expf'), ('unit_input', None, 'unit_reference'))
 
     def test_frozen_identity_is_pinned(self):
         self.assertEqual(r.FIXTURES['cosf'][:2], (HEADER, 8192))
@@ -96,6 +131,34 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(m.CELL_CORPUS['cosf'][:2], (HEADER, 8192))
         self.assertRegex(m.CELL_CORPUS['cosf'][2], r'^[0-9a-f]{64}$')
         self.assertEqual(r.FIXTURES['cosf'][3], m.CELL_CORPUS['cosf'][2])
+
+    def test_frozen_expf_unit_fixture_is_pinned(self):
+        # expf reuses the legitimate pre-existing unit-corpus fixture: the same
+        # count/macro/SHA256 the legacy expf accuracy chain freezes.
+        self.assertEqual(r.FIXTURES['expf'][:3], (UNIT_HEADER, 100608, 2))
+        self.assertEqual(m.CELL_CORPUS['expf'][:2], (UNIT_HEADER, 100608))
+        self.assertRegex(m.CELL_CORPUS['expf'][2], r'^[0-9a-f]{64}$')
+        self.assertEqual(r.FIXTURES['expf'][3], m.CELL_CORPUS['expf'][2])
+        self.assertEqual(r.CELL_SPEC['expf']['count'], 'UNIT_COUNT')
+        self.assertEqual(r.CELL_SPEC['expf']['sym'],
+                         tuple('_ZGV%dNxv_expf' % lmul for lmul in (1, 2, 4, 8)))
+        self.assertEqual(m.CELL_CORPUS_ARRAYS['expf'], ('unit_input', 'unit_reference'))
+        self.assertNotIn('expf', m.CELL_CORPUS_MANIFEST)
+        self.assertNotIn('expf', m.CELL_CORPUS_SEMANTICS)
+
+    def test_truth_symbol_mapping_is_exp(self):
+        self.assertEqual(m.TRUTH_SYMBOL['expf'], 'exp')
+        self.assertEqual(m.CELL_MPFR_SYMBOL['expf'], 'exp')
+        self.assertNotIn('expf', m.BINARY)
+        try:
+            mpfr = m.MPFR()
+        except (OSError, RuntimeError) as exc:
+            raise unittest.SkipTest('host MPFR unavailable: %s' % exc)
+        self.assertIn('expf', mpfr.ops)
+        self.assertIn('exp', mpfr.ops)
+        x = 0x3F800000
+        self.assertEqual(mpfr.bounds('expf', x, None, m.B32, 256),
+                         mpfr.bounds('exp', x, None, m.B32, 256))
 
     def test_truth_symbol_mapping_is_cos(self):
         self.assertEqual(m.TRUTH_SYMBOL['cosf'], 'cos')
@@ -133,7 +196,7 @@ class CollectorCellTests(unittest.TestCase):
         self.assertEqual(r.lmuls_mask((4, 8)), 12)
         self.assertEqual(r.lmuls_mask((1, 2, 4, 8)), 15)
         # The mask is exactly the LMUL_BITS value the driver consumes.
-        self.assertEqual(r.cell_case_lines(Path('x'), [(0, 0)], (4, 8), 64)[7],
+        self.assertEqual(r.cell_case_lines('cosf', Path('x'), [(0, 0)], (4, 8), 64)[7],
                          '#define LMUL_BITS 12u')
 
     def test_case_header_selects_single_lmul(self):
@@ -185,6 +248,51 @@ class CollectorCellTests(unittest.TestCase):
                         r.oracle(directory, 'cosf')
 
 
+class CollectorExpfTests(unittest.TestCase):
+    """expf's cell header comes from the frozen unit corpus + legacy unit source."""
+
+    def test_expf_case_header_uses_the_unit_corpus_names(self):
+        pairs = [(0x3F800000, 0), (0x7F800001, 0)]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            sha = write_expf_corpus(directory, (0x3F800000, 0x42B17218))
+            with mock.patch.dict(r.FIXTURES, {'expf': (UNIT_HEADER, 2, 2, sha)}):
+                dest = directory / 'case-expf.h'
+                r.case_header(dest, directory, 'expf', 1, nx_only=True, lmuls=(1, 2))
+                text = dest.read_text(encoding='utf-8')
+                self.assertIn('#define LMUL_BITS 3u', text)
+                self.assertIn('#define SAMPLE_COUNT 1', text)
+                self.assertIn('#define ORACLE_COUNT UNIT_COUNT', text)
+                self.assertIn('#define ORACLE_LIMIT 2', text)
+                self.assertIn('#define ORACLE_X unit_input', text)
+                self.assertIn('#define ORACLE_REF unit_reference', text)
+                self.assertIn('#define NX1 _ZGV1Nxv_expf', text)
+                self.assertIn('#define NX4 _ZGV8Nxv_expf', text)
+                self.assertNotIn('NX5', text)
+                self.assertIn('#define SEMANTIC_MIXED 1', text)
+                self.assertIn('#define SEMANTIC_IVS 4', text)
+                self.assertIn(str(directory / UNIT_HEADER), text)
+                # The frozen semantic table is the legacy unit table, not the
+                # synthetic one written above: expf has no corpus table.
+                _, expected = r.semantics('expf')
+                self.assertEqual(text.count('U,0x0U}'), len(expected))
+                with self.assertRaises(ValueError):
+                    r.case_header(directory / 'bad.h', directory, 'expf', None,
+                                  nx_only=True, lmuls=(1,))
+
+    def test_expf_semantics_come_from_the_legacy_unit_source(self):
+        path, pairs = r.semantics('expf')
+        self.assertEqual(path.name, 'batch01_unit.c')
+        self.assertEqual(len(pairs), 25)
+        self.assertIn((0x7F800000, 0), pairs)
+        self.assertIn((0x7F800001, 0), pairs)
+        self.assertIn((0x42B17218, 0), pairs)
+        self.assertIn((0xC2CFF1B4, 0), pairs)
+        self.assertTrue(all(z == 0 for _x, z in pairs))
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertIsNone(r.semantic_source(Path(temp), 'expf'))
+
+
 class CollectorAnalysisTests(unittest.TestCase):
     """The collector binds the sampled corpus to one LMUL and reports coverage."""
 
@@ -198,7 +306,7 @@ class CollectorAnalysisTests(unittest.TestCase):
         for kind, gid, n, emit, incoming, xs in r.expected_groups(
                 'cosf', 0, lmul, 16, observed, sem,
                 oracle_count=3, semantic_mixed=r.CELL_SEMANTIC_MIXED,
-                semantic_ivs=r.CELL_SEMANTIC_IVS):
+                semantic_ivs=r.CELL_SEMANTIC_IVS, cells=True):
             payload = ''.join('%08x%08x' % (x, x) for x, _z in xs)
             lines.append('RA_GROUP 0 %d 0 0 %s %d %d %d %d %d 0 0 %s'
                          % (lmul, kind, gid, n, emit, incoming, 0, payload))
@@ -304,6 +412,49 @@ class JudgeCorpusTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.load_cell_semantics(directory, 'cosf')
 
+    def test_expf_unit_corpus_derives_identity_without_a_manifest(self):
+        # expf ships no accuracy manifest: the per-index identity is derived
+        # deterministically from the frozen input bits.
+        xs = (0x3F800000, 0x7F800000, 0x00000000, 0x7FC00000)
+        refs = (0x3F800000, 0x7F800000, 0x3F800000, 0x7FC00000)
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            sha = write_expf_corpus(directory, xs, refs)
+            with mock.patch.dict(m.CELL_CORPUS, {'expf': (UNIT_HEADER, len(xs), sha)}):
+                loaded = m.load_cell_corpus(directory, 'expf')
+                self.assertEqual(list(loaded['x']), list(xs))
+                self.assertEqual(list(loaded['reference']), list(refs))
+                self.assertEqual(loaded['segment'], ['unit-corpus'] * len(xs))
+                self.assertEqual(loaded['kind'], ['normal', 'inf', 'zero', 'nan'])
+                self.assertEqual(loaded['active'], [True, False, True, False])
+                self.assertEqual(loaded['count'], len(xs))
+            with mock.patch.dict(m.CELL_CORPUS, {'expf': (UNIT_HEADER, len(xs), 'c' * 64)}):
+                with self.assertRaises(ValueError):
+                    m.load_cell_corpus(directory, 'expf')
+            (directory / UNIT_HEADER).write_text(expf_corpus_header(xs[:2]), encoding='ascii')
+            with mock.patch.dict(m.CELL_CORPUS, {'expf': (UNIT_HEADER, len(xs), sha)}):
+                with self.assertRaises(ValueError):
+                    m.load_cell_corpus(directory, 'expf')
+
+    def test_expf_semantics_require_an_explicit_frozen_source(self):
+        pairs = [(0x00000000, 0), (0x7F800000, 0), (0x42B17218, 0)]
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            write_expf_corpus(directory, (0x3F800000,))
+            with self.assertRaises(ValueError):
+                m.load_cell_semantics(directory, 'expf')
+            source = directory / 'unit-source.c'
+            source.write_text(unit_semantic_source(pairs), encoding='utf-8')
+            path, parsed = m.load_cell_semantics(directory, 'expf', source)
+            self.assertEqual(path, source)
+            self.assertEqual(parsed, pairs)
+            source.write_text(unit_semantic_source([(0x3F800000, 0)]).replace(
+                '0x3f800000U', 'not-a-number'), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.load_cell_semantics(directory, 'expf', source)
+            with self.assertRaises(ValueError):
+                m.load_cell_semantics(directory, 'expf', directory / 'absent.c')
+
 
 class JudgeLedgerTests(unittest.TestCase):
     """COMPLETE.csv is the judgement input; every field must agree with the run."""
@@ -378,19 +529,22 @@ class JudgeStateTests(unittest.TestCase):
         self.assertEqual(self.expect(0x3F800000), (False, False))
         self.assertEqual(self.expect(0x00000001), (False, False))
 
-    def groups(self, rows):
+    def groups(self, rows, function='cosf', semantics=None, mpfr=None,
+               precisions=()):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'groups.csv.gz'
             with gzip.open(path, 'wt', newline='', encoding='utf-8') as stream:
                 writer = csv.writer(stream)
                 writer.writerow(m.CELL_GROUP_FIELDS + ('mask_mode',))
                 writer.writerows(rows)
-            counts, problems = m.load_cell_state(path, 'cosf', self.SEMANTICS,
-                                                 ('Nx',), (1,), 64, 8192)
+            counts, problems = m.load_cell_state(
+                path, function, semantics or self.SEMANTICS, ('Nx',), (1,), 64, 8192,
+                mpfr=mpfr, precisions=precisions)
             return counts, problems
 
-    def row(self, kind, group, flags=0, errno=0, frm=0, after=0, incoming=4):
-        return ('cosf', 'Nx', 1, frm, kind, group, 4, 4, incoming, after, flags,
+    def row(self, kind, group, flags=0, errno=0, frm=0, after=0, incoming=4,
+            function='cosf'):
+        return (function, 'Nx', 1, frm, kind, group, 4, 4, incoming, after, flags,
                 errno, 0)
 
     def test_extended_arithmetic_is_not_a_state_failure(self):
@@ -445,6 +599,73 @@ class JudgeStateTests(unittest.TestCase):
             lanes = m.load_cell_lanes(path, 'cosf', ('Nx',), (1,), 2, 8192)
         self.assertEqual(len(lanes), 2)
         self.assertNotIn('S0:0', {key[2] for key in lanes})
+
+
+class JudgeExpfStateTests(unittest.TestCase):
+    """expf's aggregated fflags contract per value class; errno stays untouched."""
+
+    SEMANTICS = ((0x00000000, 0), (0x80000000, 0), (0x3F800000, 0),
+                 (0x7F800000, 0), (0xFF800000, 0), (0x7FC00000, 0),
+                 (0x7F800001, 0), (0x42B17218, 0), (0xC2CFF1B4, 0),
+                 (0x3F000000, 0))
+    FLAGS = (0, 0, 1, 0, 0, 0, 16, 5, 3, 1)
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.mpfr = m.MPFR()
+        except (OSError, RuntimeError) as exc:
+            raise unittest.SkipTest('host MPFR unavailable: %s' % exc)
+
+    def groups(self, rows):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'groups.csv.gz'
+            with gzip.open(path, 'wt', newline='', encoding='utf-8') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(m.CELL_GROUP_FIELDS + ('mask_mode',))
+                writer.writerows(rows)
+            return m.load_cell_state(path, 'expf', self.SEMANTICS, ('Nx',), (1,),
+                                     64, 8192, mpfr=self.mpfr, precisions=(512, 1024))
+
+    def row(self, group, flags=0, errno=0, frm=0, after=0, incoming=4):
+        return ('expf', 'Nx', 1, frm, 'S', group, 4, 4, incoming, after, flags,
+                errno, 0)
+
+    def test_each_value_class_raises_exactly_its_required_flags(self):
+        rows = [self.row(index * 4 + 3, flags=flags)
+                for index, flags in enumerate(self.FLAGS)]
+        counts, problems = self.groups(rows)
+        self.assertEqual((counts['state_fail'], counts['flag_fail'],
+                          counts['flag_unresolved'], problems), (0, 0, 0, []))
+
+    def test_range_exception_flags_are_mandatory(self):
+        # Overflow without OF|NX, and a tiny result without UF|NX, must fail.
+        counts, _ = self.groups([self.row(7 * 4 + 3, flags=1)])
+        self.assertEqual(counts['flag_fail'], 1)
+        counts, _ = self.groups([self.row(8 * 4 + 3, flags=0)])
+        self.assertEqual(counts['flag_fail'], 1)
+        counts, _ = self.groups([self.row(8 * 4 + 3, flags=1)])
+        self.assertEqual(counts['flag_fail'], 1)
+
+    def test_nan_inputs_follow_the_quiet_signaling_rule(self):
+        counts, _ = self.groups([self.row(5 * 4 + 3, flags=16)])
+        self.assertEqual(counts['flag_fail'], 1)       # qNaN must not raise NV
+        counts, _ = self.groups([self.row(6 * 4 + 3, flags=0)])
+        self.assertEqual(counts['flag_fail'], 1)       # sNaN must raise NV
+        counts, _ = self.groups([self.row(6 * 4 + 3, flags=16)])
+        self.assertEqual(counts['flag_fail'], 0)
+
+    def test_vector_entry_must_not_touch_errno(self):
+        counts, problems = self.groups([self.row(2 * 4 + 3, flags=1, errno=33)])
+        self.assertEqual(counts['state_fail'], 1)
+        self.assertIn('expected 0', problems[0])
+
+    def test_expf_expectation_never_asks_for_a_domain_error(self):
+        for bits in (0x7F800000, 0xFF800000, 0x42B17218, 0xC2CFF1B4):
+            with self.subTest(bits=bits):
+                self.assertEqual(m.cell_semantic_expect(bits, 'expf'), (False, False))
+        self.assertEqual(m.cell_semantic_expect(0x7F800001, 'expf'), (True, False))
+        self.assertEqual(m.cell_semantic_expect(0x7FC00000, 'expf'), (False, False))
 
 
 class JudgeDualThresholdTests(unittest.TestCase):
@@ -515,6 +736,28 @@ class JudgeDualThresholdTests(unittest.TestCase):
         self.assertEqual((cell['pass_3_5'], cell['fail_3_5']), (3, 0))
         self.assertEqual(cell['verdict'], 'pass')
         self.assertEqual(cell['lmul'], '8')
+
+    def test_expf_overflow_and_tiny_results_are_judged_semantically(self):
+        # expf's overflow (+Inf) and far-underflow (+0) classes have no numeric
+        # truth at the target scale; both thresholds judge them semantically.
+        xs = (0x42B17218, 0xC2CFF1B4, 0x3F800000)
+        ys = (0x7F800000, 0x00000001, self.reference_exp(0x3F800000))
+        summary, _per = m.cell_gate(self.corpus(xs), [], self.lanes(xs, ys, 1),
+                                    'expf', ('Nx',), (1,), 3, self.mpfr, (512, 1024))
+        cell = summary[0]
+        self.assertEqual((cell['pass_1_0'], cell['pass_3_5']), (3, 3))
+        self.assertEqual(cell['verdict'], 'pass')
+        wrong = (0x7F7FFFFF, 0x7F7FFFFF, self.reference_exp(0x3F800000))
+        summary, _per = m.cell_gate(self.corpus(xs), [], self.lanes(xs, wrong, 1),
+                                    'expf', ('Nx',), (1,), 3, self.mpfr, (512, 1024))
+        self.assertEqual(summary[0]['fail_1_0'], 2)
+        self.assertEqual(summary[0]['verdict'], 'fail')
+
+    def reference_exp(self, x_bits):
+        bounds, _signs, status = self.mpfr.bounds('expf', x_bits, None, m.B32, 512)
+        if status != 'ok':
+            raise unittest.SkipTest('MPFR could not enclose the test point: %s' % status)
+        return m.round_rne_bits((bounds[0] + bounds[1]) / 2, m.B32)
 
     def test_evidence_writes_the_gate_four_piece(self):
         xs = (0x3F800000,)
