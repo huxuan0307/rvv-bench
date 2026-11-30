@@ -641,7 +641,7 @@ def audit_noop(objdump, nm, path, outdir, label):
 PAIRED_DEFAULT_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
 PAIRED_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
 # binary32 (SEW=32) families of the paired protocol.  The registered families
-# are cosf and expf: their frozen ABI is the four VLA-unmasked entries
+# are cosf, expf and logf: their frozen ABI is the four VLA-unmasked entries
 # _ZGV{L}Nxv_<fn> (LMUL m1/m2/m4/m8), one vector argument and no vl.
 PAIRED_F32_FUNCTIONS = REGISTERED_PAIRED_F32_FUNCTIONS
 # Families that register latency probes only: their four-stream throughput twin

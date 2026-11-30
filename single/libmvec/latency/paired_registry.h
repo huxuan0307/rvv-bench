@@ -1,9 +1,10 @@
 /* Single source of truth for paired exact-input function registration.
  *
- * The registered binary32 families are cosf and expf.  The API header includes
- * this file for declarations and paired_main.c expands PAIRED_FUNCTION_TABLE()
- * for the runtime table, so adding a migrated function edits one header
- * instead of keeping separate copies in the API and the table.
+ * The registered binary32 families are cosf, expf and logf.  The API header
+ * includes this file for declarations and paired_main.c expands
+ * PAIRED_FUNCTION_TABLE() for the runtime table, so adding a migrated function
+ * edits one header instead of keeping separate copies in the API and the
+ * table.
  */
 #ifndef PAIRED_REGISTRY_H
 #define PAIRED_REGISTRY_H
@@ -30,6 +31,16 @@ unsigned pair_expf_seed_count (void);
 uint64_t pair_expf_seed_fnv (unsigned n);
 uint64_t pair_expf_pair_fnv (unsigned n);
 
+/* logf: same frozen ABI shape as expf -- binary32 VLA-unmasked entries
+ * _ZGV{L}Nxv_logf, one vector argument, no vl. */
+extern const pair_probe_group pair_group_logf;
+void pair_logf_seed_init (unsigned n);
+const float *pair_logf_seed0_ptr (void);
+const float *pair_logf_seed1_ptr (void);
+unsigned pair_logf_seed_count (void);
+uint64_t pair_logf_seed_fnv (unsigned n);
+uint64_t pair_logf_pair_fnv (unsigned n);
+
 /* A build selects a subset of functions: the build script passes
  * -DPAIRED_SKIP_<fn> for every registered function it does not compile, so the
  * table never references a TU that is absent from the link.  A direct build
@@ -50,9 +61,18 @@ uint64_t pair_expf_pair_fnv (unsigned n);
      pair_expf_seed_count, pair_expf_seed_fnv, pair_expf_pair_fnv,            \
      pair_expf_seed0_ptr, pair_expf_seed1_ptr)
 #endif
+#ifdef PAIRED_SKIP_logf
+#define PAIRED_FUNCTION_ROW_logf(X)
+#else
+#define PAIRED_FUNCTION_ROW_logf(X)                                           \
+  X ("logf", &pair_group_logf, pair_logf_seed_init, 0, 0,                    \
+     pair_logf_seed_count, pair_logf_seed_fnv, pair_logf_pair_fnv,            \
+     pair_logf_seed0_ptr, pair_logf_seed1_ptr)
+#endif
 
 #define PAIRED_FUNCTION_TABLE(X)                                              \
   PAIRED_FUNCTION_ROW_cosf (X)                                                \
-  PAIRED_FUNCTION_ROW_expf (X)
+  PAIRED_FUNCTION_ROW_expf (X)                                                \
+  PAIRED_FUNCTION_ROW_logf (X)
 
 #endif /* PAIRED_REGISTRY_H */

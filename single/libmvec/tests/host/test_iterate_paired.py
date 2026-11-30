@@ -1,8 +1,13 @@
 """快速迭代流水线的主机回归：档位参数、门限判定与汇总口径；不运行目标。"""
+import csv
+import io
 import sys
+import tempfile
+import threading
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'script' / 'latency'
 sys.path.insert(0, str(SCRIPT))
@@ -10,6 +15,14 @@ import iterate_paired as pipeline  # noqa: E402
 
 
 class ProfileTests(unittest.TestCase):
+    def test_jobs_default_for_paired_measurement(self):
+        required = ['--prefix', 'toolchain', '--data-dir', 'corpus', '--emu', 'gsim',
+                    '--reference', 'nemu.so', '--dramsim3-ini', 'dram.ini',
+                    '--output', '20261205-000000-paired']
+        self.assertEqual(pipeline.parse_args(required).jobs, 64)
+        self.assertEqual(pipeline.parse_args(required).timeout, '24h')
+        self.assertEqual(pipeline.parse_args([*required, '--jobs', '96']).jobs, 96)
+
     def test_fast_keeps_protocol_windows(self):
         # fast 只压窗口长度，稳态窗口数与协议门限不变；R 交给构建器自校准。
         fast = pipeline.PROFILES['fast']
@@ -32,6 +45,55 @@ class ProfileTests(unittest.TestCase):
         full = pipeline.profile_flags('full')
         self.assertEqual(full[full.index('--timing-repeat') + 1], 'auto')
         self.assertEqual(full[full.index('--paired-k') + 1], '1,2')
+
+
+class ConcurrencyTests(unittest.TestCase):
+    def run_batch(self, jobs, units, worker):
+        required = ['--prefix', 'toolchain', '--data-dir', 'corpus', '--emu', 'gsim',
+                    '--reference', 'nemu.so', '--dramsim3-ini', 'dram.ini']
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / '20200101-000000-paired-test'
+            stdout = io.StringIO()
+            argv = [*required, '--output', str(out), '--jobs', str(jobs),
+                    '--functions', units, '--probes', 'm1_scalable_unmasked']
+            with (patch.object(pipeline, 'build_image', side_effect=lambda a, o, f, p:
+                               {'function': f, 'probe': p}),
+                  patch.object(pipeline, 'nemu_precheck'),
+                  patch.object(pipeline, 'run_gsim', side_effect=worker),
+                  patch.object(pipeline, 'analyse', return_value=[]),
+                  redirect_stdout(stdout)):
+                self.assertEqual(pipeline.main(argv), 0)
+            with (out / 'concurrency.tsv').open(newline='', encoding='utf-8') as stream:
+                cells, = csv.DictReader(stream, delimiter='\t')
+            self.assertGreater(float(cells['wall_seconds']), 0)
+            message = 'PEAK_CONCURRENCY ' + ' '.join(f'{key}={value}' for key, value in cells.items())
+            self.assertEqual(stdout.getvalue().splitlines().count(message), 1)
+            return tuple(int(cells[key]) for key in ('pool', 'tasks', 'peak'))
+
+    def test_single_unit_uses_one_worker_at_default_capacity(self):
+        self.assertEqual(self.run_batch(64, 'sqrt', lambda a, o, u: u), (64, 1, 1))
+
+    def test_peak_counts_running_workers_and_excludes_queued_work(self):
+        barrier = threading.Barrier(2, timeout=3)
+
+        def worker(a, o, unit):
+            if unit['function'] in {'sin', 'cos'}:
+                barrier.wait()
+            return unit
+
+        self.assertEqual(self.run_batch(2, 'sin,cos,sqrt', worker), (2, 3, 2))
+        self.assertEqual(self.run_batch(1, 'sin,cos,sqrt', lambda a, o, u: u), (1, 3, 1))
+
+    def test_failed_worker_does_not_publish_concurrency(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp)
+            args = type('Args', (), {'jobs': 64})()
+            stdout = io.StringIO()
+            with (patch.object(pipeline, 'run_gsim', side_effect=RuntimeError('GSIM failed')),
+                  redirect_stdout(stdout), self.assertRaisesRegex(RuntimeError, 'GSIM failed')):
+                pipeline.measure_gsim(args, out, [{'function': 'sqrt'}])
+            self.assertFalse((out / 'concurrency.tsv').exists())
+            self.assertNotIn('PEAK_CONCURRENCY', stdout.getvalue())
 
 
 def row(**overrides):

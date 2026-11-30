@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """直接入口输出采集：七函数全量五 frm 观察/限额 RNE，四函数 Nx 限额 RNE，
-以及按需（opt-in）的 cosf/expf f32 VLA 单格采集（语料来自冻结精度语料头）。
+以及按需（opt-in）的 cosf/expf/logf f32 VLA 单格采集（语料来自冻结精度语料头）。
 
-cosf/expf 单格模式与其它函数分开：采集语料顺序、sample_id、期望 lane 数由
+cosf/expf/logf 单格模式与其它函数分开：采集语料顺序、sample_id、期望 lane 数由
 冻结语料头、按函数注册的数组名/入口符号与 COP 决定；输出 lanes.csv.gz /
 coverage.csv / COMPLETE.csv 直接满足 script/accuracy/mpfr_accuracy.py
 --cell-gate 的消费契约（judge 仍独立现算 MPFR 真值，不读 collector 的 ref，
-空 ref 不写零）。cosf 附加语料目录内的 manifest 与语义表；expf 复用既有
-expf-unit.h 语料与 tests/unit/batch01_unit.c 冻结语义输入（judge 用
+空 ref 不写零）。cosf 附加语料目录内的 manifest 与语义表；expf/logf 各自复用既有
+expf-unit.h / logf-unit.h 语料与 tests/unit/batch01_unit.c 冻结语义输入（judge 用
 --semantics 显式指定后者）。
 """
 from __future__ import annotations
@@ -46,17 +46,22 @@ FUNCTIONS = ACCURACY_LEGACY_FUNCTIONS
 # Migrated four-function path: Nx m1/m2 only, fixed 1024-sample MPFR oracle
 # headers pinned with the same b013a71 SHA256 values as mpfr_accuracy.py.
 EXTRA_FUNCTIONS = ACCURACY_EXTRA_FUNCTIONS
-# Opt-in f32 VLA Nx cells (cosf, expf).  The installed archive exports only
+# Opt-in f32 VLA Nx cells (cosf, expf, logf).  The installed archive exports only
 # `_ZGV{m}Nxv_<fn>` (variable Nx, unmasked), so a cell is
 # (interface=Nx, LMUL in --lmuls, mask=unmasked) and masked or fixed-N cells
 # are rejected instead of being silently skipped.
 CELL_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
 # Functions whose cell capture goes through the frozen f32 oracle header.
 CELL_CAPTURE_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
+# Functions whose cell capture also carries the executable directed/ABI hard
+# gate (RA_DIRECTED records + directed.csv).  cosf keeps its historical capture
+# shape and never defines RA_ABI_GATE, so it stays out of this set.
+CELL_DIRECTED_FUNCTIONS = ('expf', 'logf')
 CELL_LMULS = (1, 2, 4, 8)
 CELL_SEMANTICS = 'cosf-semantics.h'
-# Corpus-shipped semantic tables: only cosf ships one.  expf reuses the frozen
-# unit-corpus table in tests/unit/batch01_unit.c (the collector snapshots it).
+# Corpus-shipped semantic tables: only cosf ships one.  expf/logf reuse the
+# frozen unit-corpus table in tests/unit/batch01_unit.c (the collector snapshots
+# it).
 CELL_CORPUS_SEMANTICS = {'cosf': CELL_SEMANTICS}
 # Fixed semantic probe grid for cell runs: one input broadcast across every
 # lane (so a call's aggregated fflags belong to that input) x the four
@@ -70,11 +75,13 @@ CELL_SPEC = {
               sym=tuple('_ZGV%dNxv_cosf' % lmul for lmul in CELL_LMULS)),
  'expf': dict(count='UNIT_COUNT', x='unit_input', ref='unit_reference',
               sym=tuple('_ZGV%dNxv_expf' % lmul for lmul in CELL_LMULS)),
+ 'logf': dict(count='UNIT_COUNT', x='unit_input', ref='unit_reference',
+              sym=tuple('_ZGV%dNxv_logf' % lmul for lmul in CELL_LMULS)),
 }
 CELL_COVERAGE_FIELDS = ('function', 'interface', 'lmul', 'mask', 'segment',
                         'expected_calls', 'observed_calls', 'expected_lanes',
                         'observed_lanes', 'status')
-# expf 单格硬门的 directed 记录写独立 directed.csv，不进入 lanes.csv。
+# f32 单格（expf/logf）的 directed 硬门记录写独立 directed.csv，不进入 lanes.csv。
 DIRECTED_FIELDS = ('function', 'interface', 'lmul', 'tag', 'case_id', 'n',
                    'incoming_vl', 'flags', 'errno', 'preset', 'payload')
 # 与 tests/accuracy/rounding_accuracy.c 的 directed_named[] 严格一致的具名位型
@@ -118,7 +125,10 @@ FIXTURES = {
  # Frozen expf unit corpus: the legitimate existing fixture of the legacy expf
  # accuracy chain (same name, count and SHA256 as the pre-existing freeze).
  # limit=2 is the fixture's own historic reference tolerance.
- 'expf': ('expf-unit.h',100608,2,'d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106')}
+ 'expf': ('expf-unit.h',100608,2,'d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106'),
+ # Frozen logf unit corpus: same unit-header contract and 2-ULP reference
+ # tolerance as the expf fixture.
+ 'logf': ('logf-unit.h',100608,2,'83f24f3f6b2458961d01851f691a22d4a1eb85b52a0d64e2af00e78f9fa41325')}
 LENGTHS = (1,2,3,4,5,7,8,9,15,16,17,31,65,129,257)
 MAX_INSTR = 1_000_000_000
 NEMU_NUMBER = r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)'
@@ -299,8 +309,8 @@ def cell_case_lines(fn,path,pairs,lmuls,samples):
         f'#define ORACLE_X {spec["x"]}',f'#define ORACLE_REF {spec["ref"]}']
  for i,name in enumerate(spec['sym']): lines.append(f'#define NX{i+1} {name}')
  if samples is not None: lines.append(f'#define SAMPLE_COUNT {samples}')
- # expf 单格采集同时是实机可执行的契约硬门；cosf 保持历史采集形状。
- if fn=='expf': lines.append('#define RA_ABI_GATE 1')
+ # expf/logf 单格采集同时是实机可执行的契约硬门；cosf 保持历史采集形状。
+ if fn in CELL_DIRECTED_FUNCTIONS: lines.append('#define RA_ABI_GATE 1')
  lines.append('static const uint32_t semantic[][2]={'+','.join('{0x%xU,0x%xU}'%pair for pair in pairs)+'};')
  return lines
 
@@ -392,11 +402,11 @@ def run(args):
   if not args.nx_only: raise ValueError(f'{fs[0]} 采集需要 --nx-only（该库只有 Nx 入口）')
   if samples is None: raise ValueError(f'{fs[0]} 采集需要 --samples 限额 RNE')
   lmuls=parse_lmuls(args.lmuls)
- elif args.lmuls is not None: raise ValueError('--lmuls 只用于 f32 单格采集（cosf/expf）')
+ elif args.lmuls is not None: raise ValueError('--lmuls 只用于 f32 单格采集（cosf/expf/logf）')
  if args.nx_only and samples is None: raise ValueError('--nx-only 只用于 --samples 限额 RNE 采集')
  if extras and not args.nx_only: raise ValueError('四函数必须显式 --nx-only 且只采 Nx m1/m2')
  if args.nx_only and any(f not in EXTRA_FUNCTIONS+CELL_FUNCTIONS for f in fs):
-  raise ValueError('--nx-only 当前只接 atan/atan2/acos/log10 和 cosf/expf')
+  raise ValueError('--nx-only 当前只接 atan/atan2/acos/log10 和 cosf/expf/logf')
  if bool(args.nemu)==bool(args.build_only): raise ValueError('必须二选一：--build-only 或显式 --nemu')
  if args.nemu and (not args.timeout or args.timeout<=0 or not args.max_instr or not 1<=args.max_instr<=MAX_INSTR):
   raise ValueError(f'NEMU 运行需要正 --timeout 和 1..{MAX_INSTR} --max-instr（本次总预算）')
@@ -703,8 +713,8 @@ def parse_directed(parts, fn):
  # RA_DIRECTED tag lmul id n incoming flags errno preset payload
  if len(parts) != 10:
   raise ValueError('目标 directed 字段数不符')
- if fn != 'expf':
-  raise ValueError('directed 记录只属于 expf')
+ if fn not in CELL_DIRECTED_FUNCTIONS:
+  raise ValueError('directed 记录只属于 f32 单格函数（expf/logf）')
  tag=parts[1]
  if not re.fullmatch(r'[a-z][a-z0-9_]*', tag):
   raise ValueError('目标 directed 标签非法: ' + tag[:40])
@@ -733,7 +743,7 @@ def parse_directed(parts, fn):
  if tag != want_tag:
   raise ValueError(f'目标 directed case_id={case_id} 的 tag 应为 {want_tag}，实际 {tag}')
  if xs != want_x:
-  raise ValueError(f'目标 directed case_id={case_id} 的输入位型/顺序偏离 ra_expf_directed 契约')
+  raise ValueError(f'目标 directed case_id={case_id} 的输入位型/顺序偏离融合 directed 契约')
  return dict(function=fn,interface='Nx',lmul=lmul,tag=tag,case_id=case_id,n=n,
              incoming_vl=incoming,flags=flags,errno=err,preset=preset,payload=payload,
              x_bits=xs,y_bits=ys)
@@ -847,9 +857,9 @@ def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expecte
     stats.append(c)
    pairs.extend(compar)
  directed=[]
- if cell and fn=='expf':
+ if cell and fn in CELL_DIRECTED_FUNCTIONS:
   # 新采集在 RA_COMPLETE 前追加 directed 硬门记录；旧采集没有这些记录，
-  # 由 analyze 的调用方按空列表处理（判真值器会拒收无证据的 expf cell 运行）。
+  # 由 analyze 的调用方按空列表处理（判真值器会拒收无证据的 expf/logf cell 运行）。
   while True:
    try: line=next(it)
    except StopIteration: raise ValueError('目标输出被截断，缺少 RA_COMPLETE') from None
@@ -903,14 +913,14 @@ def analyze(args):
  if nx_raw not in ('0','1'): raise ValueError(f'计划 nx_only 必须为 0 或 1，得到 {nx_raw!r}')
  nx_only=nx_raw=='1'
  if nx_only and samples is None: raise ValueError('计划 --nx-only 缺少 --samples')
- if nx_only and any(f not in EXTRA_FUNCTIONS+CELL_FUNCTIONS for f in fs): raise ValueError('计划 --nx-only 只允许四函数、cosf 或 expf')
+ if nx_only and any(f not in EXTRA_FUNCTIONS+CELL_FUNCTIONS for f in fs): raise ValueError('计划 --nx-only 只允许四函数、cosf/expf/logf')
  if any(f in EXTRA_FUNCTIONS for f in fs) and not nx_only: raise ValueError('计划四函数缺少 --nx-only')
  if cell:
   if len(fs)!=1 or not nx_only: raise ValueError('计划 f32 单格采集必须单独 --nx-only')
   raw=plan[0].get('lmuls','')
   if not raw: raise ValueError('计划缺少单格 LMUL 列表')
   cell_lmuls=parse_lmuls(raw)
- elif plan[0].get('lmuls'): raise ValueError('计划 LMUL 列表只用于 f32 单格采集（cosf/expf）')
+ elif plan[0].get('lmuls'): raise ValueError('计划 LMUL 列表只用于 f32 单格采集（cosf/expf/logf）')
  remaining=int(plan[0]['max_instr'])
  if not 1<=remaining<=MAX_INSTR: raise ValueError('计划 NEMU 总预算非法')
  for f in fs: sample_count(f,samples)
@@ -957,9 +967,9 @@ def analyze(args):
  check_observer(observer_sha)
  for row in cmd:
   if row['label'].startswith(('nemu-','tls-final-')): check_streams(row)
- if cell and fs==['expf']:
+ if cell and fs[0] in CELL_DIRECTED_FUNCTIONS:
   # directed 硬门必须有记录：空文件只可能来自旧版采集 ELF，必须暴露而不是静默放过。
-  if not directed: raise ValueError('expf 单格硬门没有 directed 记录（疑似旧版采集 ELF）')
+  if not directed: raise ValueError(f'{fs[0]} 单格硬门没有 directed 记录（疑似旧版采集 ELF）')
   csv_write(output/'directed.csv',DIRECTED_FIELDS,[dict((field,row[field]) for field in DIRECTED_FIELDS) for row in directed])
  stat_fields=('function','interface','lmul','frm','n','finite_n','nonfinite_n','exact_bits','max_ulp','mean_ulp','sum_ulp','ulp0','ulp1','ulp2','ulp3','ulp4plus','historic_predicate_exceeded',
               'ref_pos_zero','ref_neg_zero','ref_pos_inf','ref_neg_inf','ref_nan','got_pos_zero','got_neg_zero','got_pos_inf','got_neg_inf','got_nan',
@@ -992,7 +1002,7 @@ def analyze(args):
         dict(role='execution_sha256',value=execution_sha)]
   for role,name in (('lanes','lanes.csv.gz'),('groups','groups.csv.gz'),('summary','summary.csv'),('paired','paired.csv'),('coverage','coverage.csv')):
    rows.append(dict(role=role+'_sha256',value=sha(output/name)))
-  if fs==['expf']: rows.append(dict(role='directed_sha256',value=sha(output/'directed.csv')))
+  if fs[0] in CELL_DIRECTED_FUNCTIONS: rows.append(dict(role='directed_sha256',value=sha(output/'directed.csv')))
  else:
   rows=[dict(role='run_role',value=plan[0]['role']),dict(role='archive_sha256',value=archive['sha256']),dict(role='functions',value=','.join(fs)),
         dict(role='environment_sha256',value=env_digest),dict(role='observer_sha256',value=observer_sha),
@@ -1011,7 +1021,7 @@ def identity_map(directory):
  # Single-cell runs add the judged-cell ledger; the legacy shape stays exact.
  cell_extra={'interfaces','lmuls','samples','max_instr','guest_instructions','exec_status'}
  if 'lmuls' in out: expected=expected | cell_extra
- # expf 单格运行额外绑定 directed 硬门表格。
+ # expf/logf 单格运行额外绑定 directed 硬门表格。
  if 'directed_sha256' in out:
   expected=expected | {'directed_sha256'}
   if sha(directory/'directed.csv')!=out['directed_sha256']: raise ValueError('分析数据身份变化: directed.csv')
@@ -1063,8 +1073,8 @@ def main(argv=None):
  r.add_argument('--role',choices=('baseline','candidate'),required=True);r.add_argument('--functions',default=','.join(FUNCTIONS))
  r.add_argument('--build-only',action='store_true');r.add_argument('--nemu',type=Path);r.add_argument('--max-instr',type=int);r.add_argument('--timeout',type=int)
  r.add_argument('--samples',type=int,help='每函数确定性抽取 N 条冻结输入，只采 RNE（省略则全量五模式）')
- r.add_argument('--nx-only',action='store_true',help='四函数 atan/atan2/acos/log10 的真实 Nx m1/m2 限额 RNE，或 cosf/expf 的 Nx 单格采集；必须与 --samples 同用')
- r.add_argument('--lmuls',default=None,help='f32 单格采集的 LMUL 子集，如 1 或 1,2,4,8（只用于 --nx-only --samples cosf/expf）')
+ r.add_argument('--nx-only',action='store_true',help='四函数 atan/atan2/acos/log10 的真实 Nx m1/m2 限额 RNE，或 cosf/expf/logf 的 Nx 单格采集；必须与 --samples 同用')
+ r.add_argument('--lmuls',default=None,help='f32 单格采集的 LMUL 子集，如 1 或 1,2,4,8（只用于 --nx-only --samples cosf/expf/logf）')
  a=sub.add_parser('analyze',help='核验 NEMU、样本和状态并生成逐 lane CSV、分布及配对统计')
  a.add_argument('--run-dir',type=Path,required=True);a.add_argument('--output-dir',type=Path,required=True)
  c=sub.add_parser('compare',help='基于两个已核验运行按相同样本比较')

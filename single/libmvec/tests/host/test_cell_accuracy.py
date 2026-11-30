@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Host-only tests: the opt-in f32 VLA single-cell accuracy chain (cosf, expf).
+"""Host-only tests: the opt-in f32 VLA single-cell accuracy chain
+(cosf, expf, logf).
 
 两侧都覆盖：采集侧（rounding_accuracy.py）的注册、单 LMUL 选格与坏语料拒绝；
 判定侧（mpfr_accuracy.py）的语料身份钉死、COMPLETE 台账一致性、双阈值同源判定
@@ -36,6 +37,7 @@ m = _load_script('mpfr_accuracy', 'accuracy/mpfr_accuracy.py')
 
 HEADER = 'cosf-accuracy-corpus.h'
 UNIT_HEADER = 'expf-unit.h'
+LOGF_UNIT_HEADER = 'logf-unit.h'
 SANITY_XS = (0x3F000000, 0x3F800000, 0x40490FDB, 0x7F800000)
 
 
@@ -112,17 +114,19 @@ def write_expf_corpus(directory, xs, refs=None):
 
 
 class RegistrationTests(unittest.TestCase):
-    def test_cosf_and_expf_are_opt_in_only(self):
-        for function in ('cosf', 'expf'):
+    def test_cosf_expf_and_logf_are_opt_in_only(self):
+        for function in ('cosf', 'expf', 'logf'):
             with self.subTest(function=function):
                 self.assertNotIn(function, r.FUNCTIONS)
                 self.assertNotIn(function, m.FUNCTIONS)
                 self.assertIn(function, r.ALL_FUNCTIONS)
                 self.assertIn(function, m.ALL_FUNCTIONS)
-        self.assertEqual(r.CELL_FUNCTIONS, ('cosf', 'expf'))
-        self.assertEqual(r.CELL_CAPTURE_FUNCTIONS, ('cosf', 'expf'))
+        self.assertEqual(r.CELL_FUNCTIONS, ('cosf', 'expf', 'logf'))
+        self.assertEqual(r.CELL_CAPTURE_FUNCTIONS, ('cosf', 'expf', 'logf'))
+        self.assertEqual(r.CELL_DIRECTED_FUNCTIONS, ('expf', 'logf'))
         self.assertEqual(r.array_names('cosf'), ('input_bits', None, 'reference_bits'))
         self.assertEqual(r.array_names('expf'), ('unit_input', None, 'unit_reference'))
+        self.assertEqual(r.array_names('logf'), ('unit_input', None, 'unit_reference'))
 
     def test_frozen_identity_is_pinned(self):
         self.assertEqual(r.FIXTURES['cosf'][:2], (HEADER, 8192))
@@ -146,6 +150,25 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(m.CELL_CORPUS_ARRAYS['expf'], ('unit_input', 'unit_reference'))
         self.assertNotIn('expf', m.CELL_CORPUS_MANIFEST)
         self.assertNotIn('expf', m.CELL_CORPUS_SEMANTICS)
+
+    def test_frozen_logf_unit_fixture_is_pinned(self):
+        # logf uses the same unit-corpus contract as expf: UNIT_COUNT points and
+        # a 2-ULP frozen reference tolerance, but its own header and SHA256.
+        self.assertEqual(r.FIXTURES['logf'][:3], (LOGF_UNIT_HEADER, 100608, 2))
+        self.assertEqual(r.FIXTURES['logf'][3],
+                         '83f24f3f6b2458961d01851f691a22d4a1eb85b52a0d64e2af00e78f9fa41325')
+        self.assertEqual(m.CELL_CORPUS['logf'][:2], (LOGF_UNIT_HEADER, 100608))
+        self.assertEqual(r.FIXTURES['logf'][3], m.CELL_CORPUS['logf'][2])
+        self.assertEqual(r.CELL_SPEC['logf']['count'], 'UNIT_COUNT')
+        self.assertEqual(r.CELL_SPEC['logf']['x'], 'unit_input')
+        self.assertEqual(r.CELL_SPEC['logf']['ref'], 'unit_reference')
+        self.assertEqual(r.CELL_SPEC['logf']['sym'],
+                         tuple('_ZGV%dNxv_logf' % lmul for lmul in (1, 2, 4, 8)))
+        self.assertEqual(m.CELL_CORPUS_ARRAYS['logf'], ('unit_input', 'unit_reference'))
+        self.assertNotIn('logf', m.CELL_CORPUS_MANIFEST)
+        self.assertNotIn('logf', m.CELL_CORPUS_SEMANTICS)
+        self.assertEqual(m.TRUTH_SYMBOL['logf'], 'log')
+        self.assertEqual(m.CELL_MPFR_SYMBOL['logf'], 'log')
 
     def test_truth_symbol_mapping_is_exp(self):
         self.assertEqual(m.TRUTH_SYMBOL['expf'], 'exp')
@@ -531,7 +554,7 @@ class JudgeStateTests(unittest.TestCase):
         self.assertEqual(self.expect(0x00000001), (False, False))
 
     def groups(self, rows, function='cosf', semantics=None, mpfr=None,
-               precisions=()):
+               precisions=(), corpus_x=None, samples=64, total=8192):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'groups.csv.gz'
             with gzip.open(path, 'wt', newline='', encoding='utf-8') as stream:
@@ -539,8 +562,8 @@ class JudgeStateTests(unittest.TestCase):
                 writer.writerow(m.CELL_GROUP_FIELDS + ('mask_mode',))
                 writer.writerows(rows)
             counts, problems = m.load_cell_state(
-                path, function, semantics or self.SEMANTICS, ('Nx',), (1,), 64, 8192,
-                mpfr=mpfr, precisions=precisions)
+                path, function, semantics or self.SEMANTICS, ('Nx',), (1,), samples,
+                total, mpfr=mpfr, precisions=precisions, corpus_x=corpus_x)
             return counts, problems
 
     def row(self, kind, group, flags=0, errno=0, frm=0, after=0, incoming=4,
@@ -618,15 +641,16 @@ class JudgeExpfStateTests(unittest.TestCase):
         except (OSError, RuntimeError) as exc:
             raise unittest.SkipTest('host MPFR unavailable: %s' % exc)
 
-    def groups(self, rows):
+    def groups(self, rows, semantics=None, corpus_x=None, samples=64, total=8192):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'groups.csv.gz'
             with gzip.open(path, 'wt', newline='', encoding='utf-8') as stream:
                 writer = csv.writer(stream)
                 writer.writerow(m.CELL_GROUP_FIELDS + ('mask_mode',))
                 writer.writerows(rows)
-            return m.load_cell_state(path, 'expf', self.SEMANTICS, ('Nx',), (1,),
-                                     64, 8192, mpfr=self.mpfr, precisions=(512, 1024))
+            return m.load_cell_state(path, 'expf', semantics or self.SEMANTICS,
+                                     ('Nx',), (1,), samples, total, mpfr=self.mpfr,
+                                     precisions=(512, 1024), corpus_x=corpus_x)
 
     def row(self, group, flags=0, errno=0, frm=0, after=0, incoming=4):
         return ('expf', 'Nx', 1, frm, 'S', group, 4, 4, incoming, after, flags,
@@ -667,6 +691,75 @@ class JudgeExpfStateTests(unittest.TestCase):
                 self.assertEqual(m.cell_semantic_expect(bits, 'expf'), (False, False))
         self.assertEqual(m.cell_semantic_expect(0x7F800001, 'expf'), (True, False))
         self.assertEqual(m.cell_semantic_expect(0x7FC00000, 'expf'), (False, False))
+
+
+    def test_expf_vl_zero_still_requires_the_full_group_flags(self):
+        # The Nx entry selects VLMAX internally, so even entering with vl=0 the
+        # broadcast group must raise exactly the input's flag class and leave
+        # errno untouched. It must not be downgraded to the cosf vl=0 evidence.
+        counts, problems = self.groups([self.row(0, flags=0, incoming=0)])
+        self.assertEqual((counts['state_fail'], counts['flag_fail'],
+                          counts['vl_contract'], problems), (0, 0, 0, []))
+        counts, problems = self.groups([self.row(0, flags=1, incoming=0)])
+        self.assertEqual((counts['flag_fail'], counts['vl_contract']), (1, 0))
+        self.assertIn('expected 0', problems[0])
+        counts, problems = self.groups([self.row(0, flags=0, errno=33, incoming=0)])
+        self.assertEqual(counts['state_fail'], 1)
+        self.assertIn('expected 0', problems[0])
+
+    def corpus_row(self, group, n, emitted, flags, errno=0, after=0):
+        return ('expf', 'Nx', 1, 0, 'C', group, n, emitted, 4, after, flags,
+                errno, 0)
+
+    def test_expf_corpus_flags_use_all_n_lanes_including_padding(self):
+        # samples=5 maps frozen indices 0,1,3,4,6.  The last group starts at
+        # sample 3 and has n=4 lanes, so lanes 4..6 are the replicated padding
+        # sample; the expected fflags word must OR every one of the n lanes.
+        corpus = (0x3F800000, 0x7F800001, 0x00000000, 0x42B17218,
+                  0x7FC00000, 0x00000000, 0x3F800000, 0x7F800001)
+        required = lambda x: m._expf_required_flags(self.mpfr, x, (512, 1024))
+        first = required(corpus[0]) | required(corpus[1]) | required(corpus[3]) | required(corpus[4])
+        last = required(corpus[4]) | required(corpus[6])
+        rows = [self.corpus_row(0, 4, 4, first), self.corpus_row(3, 4, 2, last)]
+        semantics = ((0x3F800000, 0),)
+        counts, problems = self.groups(rows, semantics=semantics,
+                                       corpus_x=corpus, samples=5, total=8)
+        self.assertEqual((counts['state_fail'], counts['flag_fail'],
+                          counts['flag_unresolved'], problems), (0, 0, 0, []))
+
+    def test_expf_corpus_rejects_fake_nv_errno_and_padding_mismatch(self):
+        corpus = (0x3F800000, 0x42B17218, 0x00000000, 0x00000000,
+                  0x3F800000, 0x00000000, 0x3F800000, 0x00000000)
+        required = lambda x: m._expf_required_flags(self.mpfr, x, (512, 1024))
+        first = required(corpus[0]) | required(corpus[1])
+        last = required(corpus[4]) | required(corpus[6])
+        semantics = ((0x3F800000, 0),)
+        args = dict(semantics=semantics, corpus_x=corpus, samples=5, total=8)
+        counts, _ = self.groups([self.corpus_row(0, 4, 4, first | 16),
+                                 self.corpus_row(3, 4, 2, last)], **args)
+        self.assertEqual(counts['flag_fail'], 1)
+        counts, _ = self.groups([self.corpus_row(0, 4, 4, first),
+                                 self.corpus_row(3, 4, 2, last, errno=33)], **args)
+        self.assertEqual(counts['state_fail'], 1)
+        counts, _ = self.groups([self.corpus_row(0, 4, 4, first),
+                                 self.corpus_row(3, 4, 1, last)], **args)
+        self.assertEqual(counts['state_fail'], 1)
+
+class JudgeGroupsDigestTests(unittest.TestCase):
+    """--groups must be the exact file whose digest the capture registered."""
+
+    def test_registered_digest_binds_the_groups_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'groups.csv.gz'
+            path.write_bytes(b'groups-one')
+            digest = hashlib.sha256(b'groups-one').hexdigest()
+            self.assertEqual(m.check_cell_groups_digest(
+                {'groups_sha256': digest}, path), digest)
+            path.write_bytes(b'groups-two')
+            with self.assertRaises(ValueError):
+                m.check_cell_groups_digest({'groups_sha256': digest}, path)
+            with self.assertRaises(ValueError):
+                m.check_cell_groups_digest({}, path)
 
 
 class JudgeDualThresholdTests(unittest.TestCase):
@@ -1161,6 +1254,59 @@ class DirectedHardGateTests(unittest.TestCase):
             m.judge_directed([], 'cosf', self.mpfr, self.precisions)
 
 
+class LogfDirectedJudgeTests(unittest.TestCase):
+    """The judge accepts logf rows and uses the closed-form logf flag mask."""
+
+    def row(self, tag, case_id, x_bits, y_bits, flags, n=4):
+        return dict(function='logf', interface='Nx', lmul='1', tag=tag,
+                    case_id=case_id, n=n, incoming_vl=n, flags=flags,
+                    errno=89, preset=24,
+                    x_bits=[x_bits] * n, y_bits=[y_bits] * n)
+
+    def test_exact_one_and_negative_finite_pass(self):
+        # log(1) = +0 raises nothing; log(-1) = qNaN raises NV.
+        rows = [self.row('one', 0, 0x3F800000, 0x00000000, 24),
+                self.row('neg_one', 1, 0xBF800000, 0x7FC00000, 24 | 16)]
+        status, counters, row_results, lanes, _tiers = m.judge_directed(
+            rows, 'logf', None, ())
+        self.assertEqual(status, 'pass')
+        self.assertEqual(counters['hard_fail'], 0)
+        self.assertEqual([row['verdict'] for row in row_results], ['pass', 'pass'])
+        self.assertEqual({lane['semantic'] for lane in lanes}, {'pass'})
+        self.assertEqual(len(lanes), 8)  # two rows x four broadcast lanes
+
+    def test_wrong_flags_and_wrong_output_fail(self):
+        # DZ (8) is already part of the NV|DZ preset, so the extra NX bit is
+        # what makes the exact log(1) row deviate; the negative row is missing
+        # NV and returns a wrong finite value.
+        rows = [self.row('one', 0, 0x3F800000, 0x00000000, 24 | 1),
+                self.row('neg_one', 1, 0xBF800000, 0x3F800000, 24)]
+        status, counters, _rows, _lanes, _tiers = m.judge_directed(
+            rows, 'logf', None, ())
+        self.assertEqual(status, 'fail')
+        self.assertGreater(counters['flag_fail'], 0)
+        self.assertGreater(counters['semantic_fail'], 0)
+
+    def test_loader_accepts_logf_rows_and_rejects_mismatch(self):
+        row = self.row('one', 0, 0x3F800000, 0x00000000, 24, n=4)
+        payload = ''.join('%08x%08x' % (x, y)
+                          for x, y in zip(row['x_bits'], row['y_bits']))
+        fields = {name: value for name, value in row.items()
+                  if name in m.CELL_DIRECTED_FIELDS}
+        fields['payload'] = payload
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'directed.csv'
+            stream = io.StringIO(newline='')
+            writer = csv.DictWriter(stream, fieldnames=m.CELL_DIRECTED_FIELDS)
+            writer.writeheader()
+            writer.writerow(fields)
+            path.write_text(stream.getvalue(), encoding='utf-8')
+            loaded = m.load_cell_directed(path, 'logf')
+            self.assertEqual(loaded[0]['function'], 'logf')
+            with self.assertRaises(ValueError):
+                m.load_cell_directed(path, 'expf')
+
+
 class ExpfGroupsRequiredTests(unittest.TestCase):
     def test_expf_cell_gate_refuses_not_checked_state(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1174,6 +1320,58 @@ class ExpfGroupsRequiredTests(unittest.TestCase):
             self.assertIn('requires --groups', stream.getvalue())
 
 
+class CellGroupsDigestIntegrationTests(unittest.TestCase):
+    """cell_main must reject a groups file that no longer matches the capture."""
+
+    def test_cell_main_binds_groups_digest_and_passes_corpus_x(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            lanes = root / 'lanes.csv.gz'
+            lanes.write_bytes(b'lanes')
+            groups = root / 'groups.csv.gz'
+            groups.write_bytes(b'groups-original')
+            complete = root / 'COMPLETE.csv'
+            complete.write_text('role,value\n', encoding='utf-8')
+            semantics = root / 'semantics.c'
+            semantics.write_text('static const unsigned special[] = {0x3f800000U};\n',
+                                 encoding='utf-8')
+            corpus_x = array.array('I', [0x3F800000])
+            corpus = {'count': 1, 'x': corpus_x, 'sha256': 'a' * 64}
+            summary = dict((field, 0) for field in m.CELL_SUMMARY_FIELDS)
+            summary.update(function='cosf', interface='Nx', lmul='1', mask='unmasked',
+                           state='pass', verdict='pass')
+            complete_values = {'groups_sha256': hashlib.sha256(groups.read_bytes()).hexdigest()}
+            dummy = mock.Mock()
+            dummy.path = 'dummy-mpfr'
+            dummy.version = '0'
+            base = ['--cell-gate', str(lanes), '--complete', str(complete),
+                    '--oracle-dir', str(root), '--functions', 'cosf', '--lmuls', '1',
+                    '--samples', '1', '--groups', str(groups)]
+            with mock.patch.object(m, 'load_cell_corpus', return_value=corpus), \
+                 mock.patch.object(m, 'load_cell_semantics', return_value=(semantics, [])), \
+                 mock.patch.object(m, 'load_cell_complete', return_value=complete_values), \
+                 mock.patch.object(m, 'load_cell_lanes', return_value={}), \
+                 mock.patch.object(m, 'cell_gate', return_value=([summary], [])), \
+                 mock.patch.object(m, 'MPFR', return_value=dummy), \
+                 mock.patch.object(m, 'load_cell_state',
+                                   return_value=({'groups': 1, 'state_fail': 0,
+                                                  'flag_fail': 0, 'flag_evidence': 0,
+                                                  'errno_evidence': 0,
+                                                  'flag_unresolved': 0,
+                                                  'vl_contract': 0}, [])) as state_mock:
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    code = m.cell_main(base + ['--out-dir', str(root / 'out-ok')])
+                self.assertEqual(code, 0, stderr.getvalue())
+                self.assertEqual(state_mock.call_args.kwargs['corpus_x'], corpus_x)
+                groups.write_bytes(b'groups-tampered')
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    code = m.cell_main(base + ['--out-dir', str(root / 'out-bad')])
+                self.assertEqual(code, 1)
+                self.assertIn('groups SHA256', stderr.getvalue())
+
+
 class DirectedRecordParserTests(unittest.TestCase):
     def payload(self, xs, ys):
         return ''.join('%08x%08x' % (x, y) for x, y in zip(xs, ys))
@@ -1184,6 +1382,7 @@ class DirectedRecordParserTests(unittest.TestCase):
         parts = ('RA_DIRECTED pos_zero 1 0 4 4 24 89 24 ' + self.payload(xs, ys)).split()
         row = r.parse_directed(parts, 'expf')
         self.assertEqual((row['lmul'], row['case_id'], row['n']), (1, 0, 4))
+        self.assertEqual(r.parse_directed(parts, 'logf')['tag'], 'pos_zero')
         self.assertEqual(row['flags'], 24)
         self.assertEqual(row['preset'], 24)
         self.assertEqual(row['x_bits'], xs)
@@ -1276,8 +1475,11 @@ class ExpfDirectedAnalyzerTests(unittest.TestCase):
 
 
 class ExpfHeaderHardGateTests(unittest.TestCase):
-    def test_only_expf_cell_header_defines_gate(self):
-        self.assertIn('#define RA_ABI_GATE 1',
-                      '\n'.join(r.cell_case_lines('expf', Path('x'), [(0, 0)], (1,), 8)))
+    def test_only_directed_cell_headers_define_gate(self):
+        for function in ('expf', 'logf'):
+            with self.subTest(function=function):
+                self.assertIn('#define RA_ABI_GATE 1',
+                              '\n'.join(r.cell_case_lines(function, Path('x'),
+                                                          [(0, 0)], (1,), 8)))
         self.assertNotIn('#define RA_ABI_GATE 1',
                          '\n'.join(r.cell_case_lines('cosf', Path('x'), [(0, 0)], (1,), 8)))

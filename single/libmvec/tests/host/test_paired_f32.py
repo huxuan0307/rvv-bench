@@ -1,4 +1,4 @@
-"""binary32 (cosf, expf) paired case table, header contract and seed parsing.
+"""binary32 (cosf, expf, logf) paired case table, header contract and seed parsing.
 
 The tests are host-only: no simulator, no toolchain.  They pin the mapping
 between the frozen binary32 corpus, the four VLA-unmasked cells, the
@@ -66,6 +66,28 @@ class CaseTableTests(unittest.TestCase):
         self.assertEqual(specs['probe_expf_m8_scalable_unmasked']['callee'],
                          '_ZGV8Nxv_expf')
         self.assertEqual(builder.pair_defaults(['expf'])[0],
+                         builder.PAIRED_F32_UNARY_DEFAULT_N)
+
+    def test_logf_registers_the_same_four_cells(self):
+        # logf shares the expf ABI shape: four VLA-unmasked Nx entries, one
+        # vector argument, no vl.
+        cases = self.cases('logf')
+        self.assertEqual([case['probe'] for case in cases], list(EXPF_PROBES))
+        self.assertEqual([case['case'] for case in cases],
+                         ['logf|m1|scalable|unmasked', 'logf|m2|scalable|unmasked',
+                          'logf|m4|scalable|unmasked', 'logf|m8|scalable|unmasked'])
+        self.assertEqual({case['function'] for case in cases}, {'logf'})
+        self.assertEqual([case['lanes'] for case in cases], [4, 8, 16, 32])
+        for lmul in ('m1', 'm2', 'm4', 'm8'):
+            self.assertEqual(builder.pair_callee('logf', lmul, 'scalable', False),
+                             f'_ZGV{lmul[1]}Nxv_logf')
+        self.assertEqual(builder.pair_probe_mask(set(EXPF_PROBES)), F32_PROBE_MASK)
+        specs = builder.pair_audit_specs('logf', set(EXPF_PROBES))
+        self.assertEqual(sorted(specs), sorted(
+            f'probe_logf_{name}' for name in EXPF_PROBES))
+        self.assertEqual(specs['probe_logf_m8_scalable_unmasked']['callee'],
+                         '_ZGV8Nxv_logf')
+        self.assertEqual(builder.pair_defaults(['logf'])[0],
                          builder.PAIRED_F32_UNARY_DEFAULT_N)
 
     def test_lane_counts_follow_sew32_and_vlen(self):

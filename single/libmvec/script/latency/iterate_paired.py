@@ -14,6 +14,10 @@
     --functions sin,exp --probes m1_scalable_unmasked,m1_auto \\
     --profile fast --output OUT
 
+并发证据：GSIM 批次完成后打印 PEAK_CONCURRENCY 并写 OUT/concurrency.tsv。
+peak 是同时在执行 GSIM 单元的 worker 数，包含启动与回收过程。pool 是配置上限，
+tasks 是本批单元数，wall_seconds 是该批的墙钟秒数。
+
 限制：只覆盖配对（延迟）协议；吞吐走 build.py/run.py/collect.py。
 """
 from __future__ import annotations
@@ -26,6 +30,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -89,14 +94,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument('--lengths', default=None,
                     help='覆盖档位里的 N（逗号分隔）；binary32 高 LMUL 需要更大的 '
                          'N 才能把 K=1 窗口填到 20,000 周期以上')
-    ap.add_argument('--jobs', type=int, default=4, help='并行单元数（默认 4）')
+    ap.add_argument('--jobs', type=int, default=64, help='并行单元数（默认 %(default)s）')
     ap.add_argument('--output', required=True,
                     help='输出目录（必须不存在；建议带日期时间）')
     ap.add_argument('--precheck', choices=('nemu', 'none'), default='nemu',
                     help='建镜像后是否用参考模型先跑一遍协议预检')
     ap.add_argument('--pair-check', action='store_true',
                     help='同时比较手写链与自动向量化链，并报告相对差')
-    ap.add_argument('--timeout', default='2h', help='单个 GSIM 单元的时限')
+    ap.add_argument('--timeout', default='24h', help='单个 GSIM 单元的时限（默认 %(default)s）')
     ap.add_argument('--seed', default='123456789', help='DiffTest 种子')
     return ap.parse_args(argv)
 
@@ -215,6 +220,35 @@ def run_gsim(args, out: Path, unit: dict) -> dict:
     return {**unit, 'run': rundir}
 
 
+def measure_gsim(args, out: Path, units: list[dict]) -> list[dict]:
+    active = peak = 0
+    lock = threading.Lock()
+
+    def measure(unit):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            return run_gsim(args, out, unit)
+        finally:
+            with lock:
+                active -= 1
+
+    started = time.monotonic()
+    with futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        measured = list(pool.map(measure, units))
+    elapsed = f'{time.monotonic() - started:.6f}'
+    log(f'GSIM 完成 {float(elapsed):.0f}s')
+    with (out / 'concurrency.tsv').open('x', encoding='utf-8', newline='') as handle:
+        writer = csv.writer(handle, delimiter='\t', lineterminator='\n')
+        writer.writerow(('pool', 'tasks', 'peak', 'wall_seconds'))
+        writer.writerow((args.jobs, len(measured), peak, elapsed))
+    log(f'PEAK_CONCURRENCY pool={args.jobs} tasks={len(measured)} '
+        f'peak={peak} wall_seconds={elapsed}')
+    return measured
+
+
 def analyse(args, out: Path, unit: dict) -> list[dict]:
     target = out / 'analysis' / f'{unit["function"]}-{unit["probe"]}'
     argv = [PY, '-B', str(HERE / 'paired_parse.py'),
@@ -273,10 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         for unit in built:
             nemu_precheck(args, out, unit)
 
-    started = time.time()
-    with futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        measured = list(pool.map(lambda u: run_gsim(args, out, u), built))
-    log(f'GSIM 完成 {time.time() - started:.0f}s')
+    measured = measure_gsim(args, out, built)
 
     rows: list[dict] = []
     with futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -287,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
         row['probe'] = f'{parts[1]}_{parts[2]}_{parts[3]}'
 
     summary = out / 'summary.csv'
-    fields = ['function', 'probe', 'case', 'K', 'R', 'steady_windows',
+    fields = ['function', 'probe', 'case', 'lanes', 'K', 'R', 'steady_windows',
               'min_window_cycles', 'mean_window_cycles',
               'mean_cycles_per_call', 'sample_cv', 'quality', 'gate']
     with summary.open('w', newline='') as handle:
@@ -298,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
             writer.writerow({
                 'function': row['function'], 'probe': row['probe'],
                 'case': row['case'],
+                'lanes': row['L'],
                 'K': row['K'], 'R': row['R'],
                 'steady_windows': row['steady_windows'],
                 'min_window_cycles': row['min_window_cycles'],

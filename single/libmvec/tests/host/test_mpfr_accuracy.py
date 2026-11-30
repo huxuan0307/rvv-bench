@@ -569,6 +569,94 @@ class CertifyPointTest(unittest.TestCase):
             a.gate_corpus_index(2, 1024, 2)
 
 
+class LogfCellFlagTest(unittest.TestCase):
+    """Closed-form logf fflags contract (no MPFR needed)."""
+
+    def test_required_flags_cover_the_whole_input_domain(self):
+        cases = {
+            0x00000000: 8,   # log(+0) = -Inf, DZ
+            0x80000000: 8,   # log(-0) = -Inf, DZ
+            0x3F800000: 0,   # log(1) = +0, exact
+            0x3F800001: 1,   # inexact positive input, NX
+            0xBF800000: 16,  # negative finite input, NV
+            0x7F800000: 0,   # +Inf passes through silently
+            0xFF800000: 16,  # -Inf is a domain error
+            0x7FC00000: 0,   # quiet NaN
+            0x7F800001: 16,  # signaling NaN, NV
+        }
+        for x_bits, expected in cases.items():
+            with self.subTest(x_bits="%08x" % x_bits):
+                self.assertEqual(a._logf_required_flags(x_bits), expected)
+
+    def test_negative_zero_is_divide_by_zero_not_invalid(self):
+        self.assertEqual(a._logf_required_flags(0x80000000), a.LOG_FLAG_DZ)
+        self.assertEqual(a.LOG_FLAG_NX, 1)
+        self.assertEqual(a.LOG_FLAG_DZ, 8)
+        self.assertEqual(a.LOG_FLAG_INVALID, 16)
+
+
+class LogfCellCertifyTest(unittest.TestCase):
+    """certify_cell logf special values; the numeric tiers stay n/a there."""
+
+    PRECISIONS = (512, 1024, 2048)
+
+    def certify(self, x, y):
+        return a.certify_cell(None, "logf", x, y, self.PRECISIONS)
+
+    def test_zero_input_expects_negative_infinity(self):
+        for x_bits in (0x00000000, 0x80000000):
+            with self.subTest(x_bits="%08x" % x_bits):
+                good = self.certify(x_bits, 0xFF800000)
+                self.assertEqual((good["semantic"], good["verdict_1_0"]), ("pass", "pass"))
+                bad = self.certify(x_bits, 0x00000000)
+                self.assertEqual((bad["semantic"], bad["verdict_1_0"]), ("fail", "fail"))
+                self.assertEqual(bad["numeric_1_0"], "n/a")
+
+    def test_positive_inf_passes_through(self):
+        good = self.certify(0x7F800000, 0x7F800000)
+        self.assertEqual(good["semantic"], "pass")
+        bad = self.certify(0x7F800000, 0x00000000)
+        self.assertEqual(bad["semantic"], "fail")
+
+    def test_negative_inf_is_a_domain_error(self):
+        good = self.certify(0xFF800000, 0x7FC00000)
+        self.assertEqual(good["semantic"], "pass")
+        bad = self.certify(0xFF800000, 0xFF800000)
+        self.assertEqual(bad["semantic"], "fail")
+
+    def test_negative_finite_input_expects_qnan(self):
+        good = self.certify(0xBF800000, 0x7FC00000)
+        self.assertEqual(good["semantic"], "pass")
+        self.assertEqual(good["numeric_1_0"], "n/a")
+        for wrong in (0xBF800000, 0x3F800000, 0x7F800000):
+            with self.subTest(wrong="%08x" % wrong):
+                self.assertEqual(self.certify(0xBF800000, wrong)["semantic"], "fail")
+
+    def test_log_one_is_exactly_positive_zero(self):
+        good = self.certify(0x3F800000, 0x00000000)
+        self.assertEqual((good["semantic"], good["verdict_1_0"]), ("pass", "pass"))
+        self.assertEqual(good["numeric_1_0"], "n/a")
+        bad = self.certify(0x3F800000, 0x80000000)
+        self.assertEqual((bad["semantic"], bad["verdict_1_0"]), ("fail", "fail"))
+
+    def test_quiet_and_signaling_nan_outputs(self):
+        for x_bits in (0x7FC00000, 0x7F800001):
+            with self.subTest(x_bits="%08x" % x_bits):
+                self.assertEqual(self.certify(x_bits, 0x7FC00000)["semantic"], "pass")
+                self.assertEqual(self.certify(x_bits, 0x00000000)["semantic"], "fail")
+
+    def test_positive_finite_truth_comes_from_mpfr_log(self):
+        try:
+            mpfr = a.MPFR()
+        except (RuntimeError, OSError) as exc:
+            raise unittest.SkipTest("host MPFR unavailable: %s" % exc)
+        # log(2) = 0.69314718056 -> 0x3F317218 under RNE.
+        good = a.certify_cell(mpfr, "logf", 0x40000000, 0x3F317218, self.PRECISIONS)
+        self.assertEqual((good["semantic"], good["verdict_1_0"]), ("pass", "pass"))
+        bad = a.certify_cell(mpfr, "logf", 0x40000000, 0x3F317219, self.PRECISIONS)
+        self.assertEqual(bad["verdict_1_0"], "fail")
+
+
 class GenerateHeadersTest(unittest.TestCase):
     """Host-only checks for the quartet header generator in mpfr_accuracy.py."""
 
