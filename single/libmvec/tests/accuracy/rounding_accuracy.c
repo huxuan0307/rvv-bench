@@ -8,6 +8,13 @@
 #ifndef NX_ONLY
 #define NX_ONLY 0
 #endif
+/* RA_ABI_GATE turns the expf cell collector into the executable contract hard
+   gate: sentinel probes, vstart/v-register evidence and the directed
+   sticky-flag/errno set.  Only the expf cell header defines it, so the cosf
+   cell path keeps its historical collector shape. */
+#ifndef RA_ABI_GATE
+#define RA_ABI_GATE 0
+#endif
 /* CANONICAL_VL=1 always enters with the full VL so every emitted numeric lane
    is active; the default keeps the historical rotating entering-vl states. */
 /* LMUL_BITS selects the LMUL cells of an f32 cell run: bit m enables LMUL 1<<m.
@@ -92,6 +99,44 @@ static void hex(bits_t b){static const char d[]="0123456789abcdef";for(int i=(in
 static void put(char c){_putc(c);}
 static unsigned errors;
 static uint64_t groups,lanes;
+#if RA_ABI_GATE && SINGLE
+/* The sentinel probe also snapshots s1-s11, f8/f9/f18-f27 and the restored sp;
+   s0 is its frame anchor and is not a sentinel (a corrupted anchor makes the
+   post-call evidence unreachable, which surfaces as a crash = failure). */
+typedef void (*sentinel_probe_t)(entry_t,const real_t*,const real_t*,real_t*,size_t,unsigned char*,uint64_t*,uint64_t*);
+extern void nx_probe_f32m1_sentinel(entry_t,const real_t*,const real_t*,real_t*,size_t,unsigned char*,uint64_t*,uint64_t*);
+extern void nx_probe_f32m2_sentinel(entry_t,const real_t*,const real_t*,real_t*,size_t,unsigned char*,uint64_t*,uint64_t*);
+extern void nx_probe_f32m4_sentinel(entry_t,const real_t*,const real_t*,real_t*,size_t,unsigned char*,uint64_t*,uint64_t*);
+extern void nx_probe_f32m8_sentinel(entry_t,const real_t*,const real_t*,real_t*,size_t,unsigned char*,uint64_t*,uint64_t*);
+static const sentinel_probe_t sentinel_probes[]={nx_probe_f32m1_sentinel,nx_probe_f32m2_sentinel,nx_probe_f32m4_sentinel,nx_probe_f32m8_sentinel};
+#define ABI_INT_SENTINELS 11u
+#define ABI_FP_SENTINELS 12u
+#define ABI_SENT_WORDS (ABI_INT_SENTINELS+ABI_FP_SENTINELS+1u)
+static uint64_t abi_state[ABI_SENT_WORDS];
+static const unsigned char abi_preserved[]={1,2,3,4,5,6,7,24,25,26,27,28,29,30,31};
+static const unsigned abi_fp_regs[]={8,9,18,19,20,21,22,23,24,25,26,27};
+static uint64_t abi_int_pattern(unsigned r){return (uint64_t)(r*37u+11u);}
+static uint64_t abi_fp_pattern(unsigned r){return UINT64_C(0xffffffff00000000)|(uint64_t)(r*53u+17u);}
+static void abi_verify(unsigned m,char kind,size_t id){
+ size_t vlenb;__asm__ volatile("csrr %0,vlenb":"=r"(vlenb));
+ if(state[2]!=0){++errors;printf_("RA_ERROR kind=abi-vstart m=%u kind=%c id=%u got=%llu\n",1u<<m,kind,(unsigned)id,(unsigned long long)state[2]);}
+ for(unsigned k=0;k<sizeof abi_preserved/sizeof *abi_preserved;++k){
+  unsigned char want=(unsigned char)(abi_preserved[k]*7u+3u);
+  for(size_t j=0;j<vlenb;++j)if(snapshot[k*vlenb+j]!=want){
+   ++errors;printf_("RA_ERROR kind=abi-vector-byte m=%u kind=%c id=%u reg=v%u byte=%u got=%u want=%u\n",1u<<m,kind,(unsigned)id,(unsigned)abi_preserved[k],(unsigned)j,(unsigned)snapshot[k*vlenb+j],(unsigned)want);break;
+  }
+ }
+ for(unsigned k=0;k<ABI_INT_SENTINELS;++k)if(abi_state[k]!=abi_int_pattern(k+1u)){
+  ++errors;printf_("RA_ERROR kind=abi-int-sentinel m=%u kind=%c id=%u reg=s%u got=%llu want=%llu\n",1u<<m,kind,(unsigned)id,k+1u,(unsigned long long)abi_state[k],(unsigned long long)abi_int_pattern(k+1u));break;
+ }
+ for(unsigned k=0;k<ABI_FP_SENTINELS;++k)if(abi_state[ABI_INT_SENTINELS+k]!=abi_fp_pattern(abi_fp_regs[k])){
+  ++errors;printf_("RA_ERROR kind=abi-fp-sentinel m=%u kind=%c id=%u reg=f%u got=%llu want=%llu\n",1u<<m,kind,(unsigned)id,abi_fp_regs[k],(unsigned long long)abi_state[ABI_INT_SENTINELS+k],(unsigned long long)abi_fp_pattern(abi_fp_regs[k]));break;
+ }
+ if(abi_state[ABI_SENT_WORDS-1]){
+  ++errors;printf_("RA_ERROR kind=abi-sp m=%u kind=%c id=%u\n",1u<<m,kind,(unsigned)id);
+ }
+}
+#endif
 static void call(unsigned iface,unsigned m,unsigned rm,char kind,size_t id,size_t n,size_t emit,size_t incoming){
  for(size_t i=0;i<n;++i){input_x[i]=bits(x[i]);input_z[i]=bits(z[i]);}
  for(size_t i=0;i<n+2;++i)y[i]=val(GUARD);
@@ -100,7 +145,11 @@ static void call(unsigned iface,unsigned m,unsigned rm,char kind,size_t id,size_
     nx_probe reads vl/vtype/vstart then frm, with no intervening call or FP. */
  __asm__ volatile("fsflags zero\n\tfsrm %0"::"r"(rm):"memory");
 #if NX_ONLY
+#if RA_ABI_GATE
+ sentinel_probes[m](entries[m],x,z,y+1,incoming,snapshot,state,abi_state);
+#else
  probes[m](entries[m],x,z,y+1,incoming,snapshot,state);
+#endif
 #else
  if(iface) arrays[m](n,x,BINARY?z:0,y+1);
  else probes[m](entries[m],x,z,y+1,incoming,snapshot,state);
@@ -114,6 +163,9 @@ static void call(unsigned iface,unsigned m,unsigned rm,char kind,size_t id,size_
     ||bits(y[0])!=GUARD||bits(y[n+1])!=GUARD){
   ++errors;printf_("RA_ERROR kind=state iface=%u m=%u rm=%u id=%u after=%u probe=%llu\n",iface,1u<<m,rm,(unsigned)id,after,(unsigned long long)state[3]);
  }
+#if RA_ABI_GATE && NX_ONLY
+ abi_verify(m,kind,id);
+#endif
  /* One line per original call; encode all n lanes, including padding, while
     emit counts only genuine samples. The mask_mode column stays 0: these cells
     are unmasked Nx entries only. */
@@ -129,6 +181,50 @@ static void call(unsigned iface,unsigned m,unsigned rm,char kind,size_t id,size_
     to the number of gate rows written to lanes.csv. */
  if(kind=='C')lanes+=emit;
 }
+#if RA_ABI_GATE && SINGLE
+/* Directed hard gate: RNE only, full entering VL, pre-set errno=89 and sticky
+   NV|DZ.  The function must preserve both and raise exactly the flags the
+   verifier derives from each named/mixed input (and from the MPFR truth for
+   the overflow/underflow classes).  Every record carries the observed flags,
+   errno and both the input and output bits so the Python verifier can confirm
+   the values and the effective running version. */
+typedef struct{const char *tag;bits_t bits;}directed_named_t;
+/* The tag names only identify the input; the expected fflags come from the
+   MPFR truth class (_expf_required_flags), never from the tag spelling.  The
+   0x42b17217/0x42b17218 pair straddles the overflow threshold: the former must
+   still be finite NX and the latter OF|NX, both decided by the verifier. */
+static const directed_named_t directed_named[]={
+ {"pos_zero",UINT32_C(0x00000000)},{"neg_zero",UINT32_C(0x80000000)},
+ {"pos_inf",UINT32_C(0x7f800000)},{"neg_inf",UINT32_C(0xff800000)},
+ {"qnan",UINT32_C(0x7fc00000)},{"qnan_payload",UINT32_C(0x7fc00123)},{"neg_qnan",UINT32_C(0xffc00001)},
+ {"snan",UINT32_C(0x7f800001)},{"snan_payload",UINT32_C(0x7f801234)},{"neg_snan",UINT32_C(0xff800123)},
+ {"one",UINT32_C(0x3f800000)},{"neg_one",UINT32_C(0xbf800000)},
+ {"min_subnormal",UINT32_C(0x00000001)},{"neg_min_subnormal",UINT32_C(0x80000001)},
+ {"max_subnormal",UINT32_C(0x007fffff)},{"min_normal",UINT32_C(0x00800000)},
+ {"normal_two",UINT32_C(0x40000000)},{"neg_normal_two",UINT32_C(0xc0000000)},
+ {"exp_below_overflow",UINT32_C(0x42b17217)},{"exp_at_overflow",UINT32_C(0x42b17218)},{"exp_of_max",UINT32_C(0x7f7fffff)},
+ {"exp_uf_low",UINT32_C(0xc2cff1b4)},{"exp_uf_high",UINT32_C(0xc2d00000)},
+ {"exp_b0_region",UINT32_C(0x42b00000)},{"exp_neg_b0_region",UINT32_C(0xc2b00000)}};
+#define DIRECTED_NAMED_COUNT (sizeof directed_named/sizeof *directed_named)
+static void directed_call(unsigned m,size_t n,const bits_t *xs,unsigned id,const char *tag){
+ for(size_t i=0;i<n;++i){x[i]=val(xs[i]);z[i]=val(0);}
+ for(size_t i=0;i<n+2;++i)y[i]=val(GUARD);
+ unsigned preset=24u,rm=0u;
+ errno=89;
+ __asm__ volatile("fsflags %0\n\tfsrm %1"::"r"(preset),"r"(rm):"memory");
+ sentinel_probes[m](entries[m],x,z,y+1,n,snapshot,state,abi_state);
+ unsigned after,flags;int err=errno;
+ __asm__ volatile("frrm %0\n\tfrflags %1":"=r"(after),"=r"(flags)::"memory");
+ __asm__ volatile("fsrmi 0":::"memory");
+ if(after!=rm||state[3]!=rm||err!=89||(flags&24u)!=24u||bits(y[0])!=GUARD||bits(y[n+1])!=GUARD){
+  ++errors;printf_("RA_ERROR kind=directed-state tag=%s m=%u id=%u after=%u probe=%llu errno=%d flags=%u\n",tag,1u<<m,id,after,(unsigned long long)state[3],err,flags);
+ }
+ abi_verify(m,'D',(size_t)id);
+ printf_("RA_DIRECTED %s %u %u %u %u %u %u %u ",tag,1u<<m,id,(unsigned)n,(unsigned)n,flags,(unsigned)err,preset);
+ for(size_t i=0;i<n;++i){hex(xs[i]);hex(bits(y[i+1]));}
+ put('\n');
+}
+#endif
 static size_t array_length(size_t p,size_t li){
 #if KIND == 1
  (void)li;return SAMPLE_COUNT-p<257?SAMPLE_COUNT-p:257;
@@ -195,6 +291,26 @@ int main(void){
    }
   }
  }
+#if RA_ABI_GATE && SINGLE
+ /* Directed contract set: broadcast every named input over the full VL (capped
+    at CAP lanes for very large VLEN), then tile the named values into mixed
+    calls; only RNE and the same full entering VL. */
+ for(unsigned m=0;m<4u;++m){
+  if(!((LMUL_BITS>>m)&1u))continue;
+  size_t full=(1u<<m)*vlenb/sizeof(real_t);
+  size_t n=full<CAP?full:CAP;
+  bits_t row[CAP];
+  unsigned id=0;
+  for(size_t k=0;k<DIRECTED_NAMED_COUNT;++k){
+   for(size_t i=0;i<n;++i)row[i]=directed_named[k].bits;
+   directed_call(m,n,row,id++,directed_named[k].tag);
+  }
+  for(size_t i=0;i<n;++i)row[i]=directed_named[i%DIRECTED_NAMED_COUNT].bits;
+  directed_call(m,n,row,id++,"mixed_named");
+  for(size_t i=0;i<n;++i)row[i]=directed_named[(DIRECTED_NAMED_COUNT-1u-(i%DIRECTED_NAMED_COUNT))].bits;
+  directed_call(m,n,row,id++,"mixed_named_reverse");
+ }
+#endif
  printf_("RA_COMPLETE %s %llu %llu %u\n",FN_TEXT,(unsigned long long)groups,(unsigned long long)lanes,errors);
  return errors?1:0;
 }

@@ -912,3 +912,277 @@ class CellEvidenceIdentityTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DirectedHardGateTests(unittest.TestCase):
+    """expf cell directed hard gate: sticky NV|DZ + errno=89 + exact class."""
+
+    def setUp(self):
+        try:
+            self.mpfr = m.MPFR()
+        except (OSError, RuntimeError) as exc:
+            raise unittest.SkipTest('host MPFR unavailable: %s' % exc)
+        self.precisions = (512, 1024, 2048)
+
+    def row(self, tag, xs, ys, flags, errno=89, preset=24, lmul=1, case_id=0):
+        payload = ''.join('%08x%08x' % (x, y) for x, y in zip(xs, ys))
+        return dict(function='expf', interface='Nx', lmul=str(lmul), tag=tag,
+                    case_id=str(case_id), n=str(len(xs)), incoming_vl=str(len(xs)),
+                    flags=str(flags), errno=str(errno), preset=str(preset),
+                    payload=payload)
+
+    def write_table(self, rows, directory):
+        path = Path(directory) / 'directed.csv'
+        with path.open('w', newline='', encoding='utf-8') as stream:
+            writer = csv.DictWriter(stream, fieldnames=m.CELL_DIRECTED_FIELDS,
+                                    lineterminator='\n')
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+        return path
+
+    def normal_nx_row(self):
+        x = 0x3F800000
+        bounds, _signs, status = self.mpfr.bounds('expf', x, None, m.B32, 512)
+        self.assertEqual(status, 'ok')
+        y = m.round_rne_bits(bounds[0], m.B32)
+        required = m._expf_required_flags(self.mpfr, x, self.precisions)
+        self.assertEqual(required, m.EXP_FLAG_NX)
+        return self.row('normal_nx', [x], [y], 24 | required)
+
+    def test_cell_header_marks_only_expf_hard_gate(self):
+        cosf = r.cell_case_lines('cosf', Path('x'), [(0, 0)], (1,), 8)
+        expf = r.cell_case_lines('expf', Path('x'), [(0, 0)], (1,), 8)
+        self.assertNotIn('#define RA_ABI_GATE 1', cosf)
+        self.assertIn('#define RA_ABI_GATE 1', expf)
+
+    def test_threshold_neighbours_follow_truth_not_spelling(self):
+        # 0x42b17217 is just below the expf overflow threshold and must be a
+        # finite NX result; 0x42b17218 crosses it and must raise OF|NX.  The
+        # C collector names inputs only, so the verifier must derive the class.
+        cases = {
+            0x42B17217: m.EXP_FLAG_NX,
+            0x42B17218: m.EXP_FLAG_OF | m.EXP_FLAG_NX,
+            0x43000000: m.EXP_FLAG_OF | m.EXP_FLAG_NX,
+            0xC3000000: m.EXP_FLAG_UF | m.EXP_FLAG_NX,
+        }
+        rows = []
+        for lane, (x, required) in enumerate(cases.items()):
+            self.assertEqual(m._expf_required_flags(self.mpfr, x, self.precisions),
+                             required, hex(x))
+            if required & m.EXP_FLAG_OF:
+                y = 0x7F800000
+            elif required & m.EXP_FLAG_UF:
+                y = 0x00000000
+            else:
+                bounds, _signs, status = self.mpfr.bounds('expf', x, None, m.B32, 512)
+                self.assertEqual(status, 'ok')
+                y = m.round_rne_bits(bounds[0], m.B32)
+            rows.append(self.row('threshold_%d' % lane, [x], [y],
+                                 24 | required, case_id=lane))
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = m.load_cell_directed(self.write_table(rows, temp))
+        status, counters, row_results, _lanes = m.judge_directed(
+            loaded, 'expf', self.mpfr, self.precisions)
+        self.assertEqual(status, 'pass', (counters, row_results))
+        self.assertEqual(counters['flag_fail'], 0)
+        self.assertEqual(counters['lane_fail'], 0)
+
+    def test_deep_overflow_and_underflow_classes(self):
+        # Explicit deep samples far from the boundary: 2^7 > overflow threshold
+        # input and -2^7 for underflow, both must match the truth-derived class.
+        rows = [
+            self.row('deep_overflow', [0x43000000], [0x7F800000],
+                     24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX),
+            self.row('deep_underflow', [0xC3000000], [0x00000000],
+                     24 | m.EXP_FLAG_UF | m.EXP_FLAG_NX),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = m.load_cell_directed(self.write_table(rows, temp))
+        status, counters, row_results, _lanes = m.judge_directed(
+            loaded, 'expf', self.mpfr, self.precisions)
+        self.assertEqual(status, 'pass', (counters, row_results))
+        self.assertEqual((counters['flag_fail'], counters['lane_fail']), (0, 0))
+
+    def test_wrong_flag_on_threshold_neighbour_fails(self):
+        # Writing OF|NX for the below-threshold neighbour must fail the gate.
+        x = 0x42B17217
+        bounds, _signs, status = self.mpfr.bounds('expf', x, None, m.B32, 512)
+        self.assertEqual(status, 'ok')
+        y = m.round_rne_bits(bounds[0], m.B32)
+        row = self.row('wrong_neighbour', [x], [y], 24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX)
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = m.load_cell_directed(self.write_table([row], temp))
+        status, counters, _rows, _lanes = m.judge_directed(
+            loaded, 'expf', self.mpfr, self.precisions)
+        self.assertEqual(status, 'fail')
+        self.assertGreater(counters['flag_fail'], 0)
+
+    def test_load_and_judge_accepts_exact_contract(self):
+        rows = [
+            self.row('zero', [0x00000000, 0x80000000],
+                     [0x3F800000, 0x3F800000], 24),
+            self.row('inf', [0x7F800000, 0xFF800000],
+                     [0x7F800000, 0x00000000], 24),
+            self.row('qnan', [0x7FC00000, 0xFFC00001],
+                     [0x7FC00000, 0x7FC00000], 24),
+            self.row('snan', [0x7F800001, 0xFF800123],
+                     [0x7FC00000, 0x7FC00000], 24 | m.EXP_FLAG_INVALID),
+            self.row('overflow', [0x42B17218, 0x7F7FFFFF],
+                     [0x7F800000, 0x7F800000],
+                     24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX),
+            self.row('underflow', [0xC2CFF1B4, 0xC2D00000],
+                     [0x00000000, 0x00000000],
+                     24 | m.EXP_FLAG_UF | m.EXP_FLAG_NX),
+            self.normal_nx_row(),
+            self.row('mixed', [0x42B17218, 0xC2CFF1B4, 0x00000000,
+                               0x7F800001, 0x3F800000],
+                     [0x7F800000, 0x00000000, 0x3F800000, 0x7FC00000,
+                      int(self.normal_nx_row()['payload'][8:16], 16)],
+                     24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX | m.EXP_FLAG_UF
+                     | m.EXP_FLAG_INVALID),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = m.load_cell_directed(self.write_table(rows, temp))
+        status, counters, row_results, lane_results = m.judge_directed(
+            loaded, 'expf', self.mpfr, self.precisions)
+        self.assertEqual(status, 'pass', (counters, row_results))
+        self.assertEqual(counters['lane_fail'], 0)
+        self.assertEqual(counters['flag_fail'], 0)
+        self.assertEqual(counters['errno_fail'], 0)
+        self.assertEqual(counters['unresolved'], 0)
+        self.assertEqual(counters['rows'], len(rows))
+        self.assertEqual(counters['lanes'], sum(int(row['n']) for row in rows))
+
+    def test_judge_rejects_flag_errno_and_value_failures(self):
+        good = self.normal_nx_row()
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = m.load_cell_directed(self.write_table([good], temp))
+        for field, value, counter in (('flags', '24', 'flag_fail'),
+                                      ('errno', '0', 'errno_fail')):
+            row = dict(loaded[0])
+            row[field] = int(value)
+            status, counters, _rows, _lanes = m.judge_directed(
+                [row], 'expf', self.mpfr, self.precisions)
+            self.assertEqual(status, 'fail')
+            self.assertGreater(counters[counter], 0)
+        row = dict(loaded[0])
+        row['y_bits'] = [0x40000000]
+        status, counters, _rows, _lanes = m.judge_directed(
+            [row], 'expf', self.mpfr, self.precisions)
+        self.assertEqual(status, 'fail')
+        self.assertGreater(counters['lane_fail'], 0)
+
+    def test_load_rejects_old_or_malformed_tables(self):
+        good = self.normal_nx_row()
+        variants = {
+            'preset': dict(good, preset='0'),
+            'payload': dict(good, payload=good['payload'][:-2]),
+            'lmul': dict(good, lmul='3'),
+            'function': dict(good, function='cosf'),
+        }
+        for name, row in variants.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                with self.assertRaises(ValueError):
+                    m.load_cell_directed(self.write_table([row], temp))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'directed.csv'
+            path.write_text(','.join(m.CELL_DIRECTED_FIELDS) + '\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                m.load_cell_directed(path)
+
+    def test_judge_rejects_incomplete_contract_table(self):
+        row = self.normal_nx_row()
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = m.load_cell_directed(self.write_table([row], temp))
+        with self.assertRaises(ValueError):
+            m.judge_directed(loaded, 'expf', self.mpfr, self.precisions, lmuls=(8,))
+
+    def test_judge_rejects_non_expf(self):
+        with self.assertRaises(ValueError):
+            m.judge_directed([], 'cosf', self.mpfr, self.precisions)
+
+
+class DirectedRecordParserTests(unittest.TestCase):
+    def test_parse_directed_roundtrip(self):
+        parts = ('RA_DIRECTED mixed_named 4 7 3 3 25 89 24 '
+                 '3f800000402df85442b172187f800000000000003f800000').split()
+        row = r.parse_directed(parts, 'expf')
+        self.assertEqual((row['lmul'], row['case_id'], row['n']), (4, 7, 3))
+        self.assertEqual(row['flags'], 25)
+        self.assertEqual(row['preset'], 24)
+        self.assertEqual(row['x_bits'], [0x3F800000, 0x42B17218, 0x00000000])
+        self.assertEqual(row['y_bits'], [0x402DF854, 0x7F800000, 0x3F800000])
+
+    def test_parse_directed_rejects_bad_records(self):
+        base = 'RA_DIRECTED tag 1 0 1 1 24 89 24 000000002312d687'.split()
+        self.assertEqual(r.parse_directed(base, 'expf')['n'], 1)
+        for damage in ('payload', 'preset', 'fn', 'lmul'):
+            parts = list(base)
+            if damage == 'payload':
+                parts[-1] = parts[-1][:-2]
+            elif damage == 'preset':
+                parts[8] = '0'
+            elif damage == 'fn':
+                with self.assertRaises(ValueError):
+                    r.parse_directed(parts, 'cosf')
+                continue
+            elif damage == 'lmul':
+                parts[2] = '3'
+            with self.subTest(damage=damage), self.assertRaises(ValueError):
+                r.parse_directed(parts, 'expf')
+
+
+class ExpfDirectedAnalyzerTests(unittest.TestCase):
+    """The expf cell analyzer consumes RA_DIRECTED before RA_COMPLETE."""
+
+    def lines(self, lmul=8, samples=3):
+        xs = [0x3F800000, 0x42B17218, 0xC2CFF1B4][:samples]
+        corpus = (array.array('I', xs), None, array.array('I', xs))
+        sem = [(0x3F800000, 0), (0x42B17218, 0)]
+        lines = ['RA_TLS expf 4096 4096 4096 1 4 4',
+                 'RA_CONFIG expf 16 %d %d 2' % (samples, len(sem))]
+        count = lanes = 0
+        for kind, gid, n, emit, incoming, cells in r.expected_groups(
+                'expf', 0, lmul, 16, corpus, sem,
+                oracle_count=samples, semantic_mixed=r.CELL_SEMANTIC_MIXED,
+                semantic_ivs=r.CELL_SEMANTIC_IVS, cells=True):
+            payload = ''.join('%08x%08x' % (x, x) for x, _z in cells)
+            lines.append('RA_GROUP 0 %d 0 0 %s %d %d %d %d %d 0 0 %s'
+                         % (lmul, kind, gid, n, emit, incoming, 0, payload))
+            count += 1
+            lanes += emit if kind == 'C' else 0
+        lines.append('RA_DIRECTED normal_nx 8 0 1 1 25 89 24 3f800000402df854')
+        lines.append('RA_COMPLETE expf %d %d 0' % (count, lanes))
+        return lines, corpus, sem
+
+    def test_directed_records_are_collected(self):
+        lines, corpus, sem = self.lines()
+        with tempfile.TemporaryDirectory() as temp:
+            uart = Path(temp) / 'uart'
+            uart.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            stream = io.StringIO(newline='')
+            directed = []
+            coverage = []
+            with mock.patch.object(r, 'oracle', return_value=corpus), \
+                    mock.patch.object(r, 'semantics', return_value=(Path('fake'), sem)), \
+                    mock.patch.dict(r.FIXTURES, {'expf': ('x', 3, 2, 'fake')}):
+                result = r.analyze_function(
+                    'expf', uart, Path(temp), csv.writer(stream),
+                    csv.DictWriter(io.StringIO(), fieldnames=r.GROUP_FIELDS), [],
+                    [], 4, samples=3, nx_only=True, coverage_rows=coverage,
+                    lmuls=(8,), directed_rows=directed)
+        self.assertEqual(result[0], 16)
+        self.assertEqual(len(directed), 1)
+        self.assertEqual(directed[0]['tag'], 'normal_nx')
+        self.assertEqual(directed[0]['lmul'], 8)
+        self.assertEqual(directed[0]['x_bits'], [0x3F800000])
+        self.assertEqual(directed[0]['y_bits'], [0x402DF854])
+
+
+class ExpfHeaderHardGateTests(unittest.TestCase):
+    def test_only_expf_cell_header_defines_gate(self):
+        self.assertIn('#define RA_ABI_GATE 1',
+                      '\n'.join(r.cell_case_lines('expf', Path('x'), [(0, 0)], (1,), 8)))
+        self.assertNotIn('#define RA_ABI_GATE 1',
+                         '\n'.join(r.cell_case_lines('cosf', Path('x'), [(0, 0)], (1,), 8)))

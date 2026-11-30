@@ -12,6 +12,14 @@
 - Nx 增加历史语义输入的逐项 broadcast、循环 mixed 和全部四种 incoming VL；array 增加逐项 isolated 和一个 mixed 调用。语义样本没有 frozen RNE reference，输出原始 bits，不计算 ULP。历史 array 的 in-place、tail、零长度和 Nx ABI 寄存器、sticky-state 专门门禁**未复现**；fallback 计数/禁止、canary 全集和 scalar flags/errno 比较也没有复现。因此本工具**不是历史完整门禁，不声称验收等价**，只能说 corpus 调用的分组与输入相同。部分 flags/errno 的初值与历史 corpus 循环不同；调用状态有可能影响带状态实现。历史语义输出与测试时按实际 frm 的 scalar 不作比较。
 - `flags`、`errno` 是**完整调用组级**结果（清零起始，flags 为 0–31 的 RISC-V fflags 位图），不代表任何单一 lane；内部冷路径标量运算也可能改变它们。
 
+## expf 单格契约硬门
+
+`--nx-only --samples N --lmuls ...` 的 f32 单格路径中，只有 `expf` 生成的头会定义 `RA_ABI_GATE 1`；`cosf` 仍为 0，行为与历史单格采集一致。启用后，每次 Nx 调用改用 `tests/abi/nx_probe.S` 的 `nx_probe_f32m{1,2,4,8}_sentinel`：在原有 v1–v7/v24–v31 快照以外，还保存整数 s1–s11、LP64D f8/f9/f18–f27 哨兵和 sp 保持标志，返回值后由 C 侧逐项核验；`vstart`、`frm`、TLS/errno、sticky flags 与输入/输出 canary 沿用原检查。
+
+同一路径追加 directed 用例集：具名 broadcast 与正向/反向 mixed 的 ±0、±Inf、qNaN/sNaN、tiny 上下界、普通 NX、实际 UF|NX 与 OF|NX。每次调用前设 `errno=89`、sticky `NV|DZ`（十进制 24）并强制 RNE；调用后要求 errno 仍为 89、24 位保留，flags 等于 `24 | 各 lane 必须 flag 的并集`。记录以 `RA_DIRECTED` 行排在 `RA_COMPLETE` 之前，由 `rounding_accuracy.py analyze` 单独写入 `directed.csv`（不进入 `lanes.csv`，不改 `COMPLETE.csv` 的既有字段），`mpfr_accuracy.py --cell-gate` 读取它并用双阈值逐 lane 判值。没有 `directed.csv` 或 COMPLETE 台账缺少其 SHA 的 expf 单格运行会被拒收，旧版采集 ELF 不会被误当成已跑硬门。
+
+限制：一次向量调用的 flags 是聚合值，只能证明各 lane 必需 flag 的并集，不能把某一位归因到某一 lane；特殊值与 UF/OF 判据依赖 MPFR 区间在配置精度内可判定，无法判定即按 unresolved 失败。该门是主机可构建、可自检的契约路径，仍须在获授权的仿真器/实机上运行才能宣称通过。
+
 ## 构建与 host 测试
 
 需要 Python 3、显式 GCC、目标静态 libm、数学 archive 以及六个冻结头。工具校验文件的内置 SHA-256 和各 corpus 数量；不会从历史任务目录自动查找依赖。此处示例目录请事先确认可写且不存在；将 `E` 换为实验 worktree 的上层实验目录，`SRC` 为其中 source。以下先只构建一个函数，用不同的、此前不存在的构建目录和带日期时间的运行目录，不启动仿真：

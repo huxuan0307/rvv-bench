@@ -74,6 +74,9 @@ CELL_SPEC = {
 CELL_COVERAGE_FIELDS = ('function', 'interface', 'lmul', 'mask', 'segment',
                         'expected_calls', 'observed_calls', 'expected_lanes',
                         'observed_lanes', 'status')
+# expf 单格硬门的 directed 记录写独立 directed.csv，不进入 lanes.csv。
+DIRECTED_FIELDS = ('function', 'interface', 'lmul', 'tag', 'case_id', 'n',
+                   'incoming_vl', 'flags', 'errno', 'preset', 'payload')
 ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
 BINARY_FUNCTIONS = ()
 FIXTURES = {
@@ -266,6 +269,8 @@ def cell_case_lines(fn,path,pairs,lmuls,samples):
         f'#define ORACLE_X {spec["x"]}',f'#define ORACLE_REF {spec["ref"]}']
  for i,name in enumerate(spec['sym']): lines.append(f'#define NX{i+1} {name}')
  if samples is not None: lines.append(f'#define SAMPLE_COUNT {samples}')
+ # expf 单格采集同时是实机可执行的契约硬门；cosf 保持历史采集形状。
+ if fn=='expf': lines.append('#define RA_ABI_GATE 1')
  lines.append('static const uint32_t semantic[][2]={'+','.join('{0x%xU,0x%xU}'%pair for pair in pairs)+'};')
  return lines
 
@@ -664,13 +669,43 @@ def parse_group(parts,fn,iface,m,rm,spec,corpus,width):
 
 
 
-def analyze_function(fn,path,headers,lane_writer,group_writer,stats,pairs,expected_tls,semantic_source=None,samples=None,nx_only=False,coverage_rows=None,lmuls=None):
+def parse_directed(parts, fn):
+ # RA_DIRECTED tag lmul id n incoming flags errno preset payload
+ if len(parts) != 10:
+  raise ValueError('目标 directed 字段数不符')
+ if fn != 'expf':
+  raise ValueError('directed 记录只属于 expf')
+ tag=parts[1]
+ if not re.fullmatch(r'[a-z][a-z0-9_]*', tag):
+  raise ValueError('目标 directed 标签非法: ' + tag[:40])
+ try:
+  lmul,case_id,n,incoming,flags,err,preset=map(int,parts[2:9])
+ except ValueError:
+  raise ValueError('目标 directed 整数字段非法') from None
+ if lmul not in CELL_LMULS or case_id < 0 or not 0 < n <= 512 or incoming != n:
+  raise ValueError('目标 directed 的 LMUL/序号/长度/输入 VL 非法')
+ # 固定 RNE 与 sticky NV|DZ 预设的版本标识；改档必须同时改判真值器。
+ if not 0 <= flags <= 31 or not 0 <= preset <= 31 or preset != 24:
+  raise ValueError('目标 directed flags/preset 非法或不是 NV|DZ 预设')
+ payload=parts[9];digits=8
+ if len(payload) != 2*digits*n or not re.fullmatch('[0-9a-f]+', payload):
+  raise ValueError('目标 directed 位串长度不符、截断或非法')
+ xs=[];ys=[]
+ for i in range(n):
+  xs.append(int(payload[i*2*digits:(i*2+1)*digits],16))
+  ys.append(int(payload[(i*2+1)*digits:(i*2+2)*digits],16))
+ return dict(function=fn,interface='Nx',lmul=lmul,tag=tag,case_id=case_id,n=n,
+             incoming_vl=incoming,flags=flags,errno=err,preset=preset,payload=payload,
+             x_bits=xs,y_bits=ys)
+
+
+def analyze_function(fn,path,headers,lane_writer,group_writer,stats,pairs,expected_tls,semantic_source=None,samples=None,nx_only=False,coverage_rows=None,lmuls=None,directed_rows=None):
  # 发生错误时立刻关闭持有 UART 文件的生成器，避免 NFS .nfs 临时文件残留。
  with closing(records(path)) as it:
-  return _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expected_tls,semantic_source,samples,nx_only,lmuls,coverage_rows)
+  return _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expected_tls,semantic_source,samples,nx_only,lmuls,coverage_rows,directed_rows)
 
 
-def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expected_tls,semantic_source,samples,nx_only=False,lmuls=None,coverage_rows=None):
+def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expected_tls,semantic_source,samples,nx_only=False,lmuls=None,coverage_rows=None,directed_rows=None):
  corpus=subset(oracle(headers,fn),sample_count(fn,samples));_,sem=semantics(fn,semantic_source)
  width=32 if fn in ('expf','logf')+CELL_FUNCTIONS else 64; digits=width//4
  modes=range(1 if samples is not None else 5)
@@ -771,11 +806,26 @@ def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expecte
     c['max_ulp']=c['max_ulp'] if c['finite_n'] else ''
     stats.append(c)
    pairs.extend(compar)
- complete=get_record(it,'RA_COMPLETE')
+ directed=[]
+ if cell and fn=='expf':
+  # 新采集在 RA_COMPLETE 前追加 directed 硬门记录；旧采集没有这些记录，
+  # 由 analyze 的调用方按空列表处理（判真值器会拒收无证据的 expf cell 运行）。
+  while True:
+   try: line=next(it)
+   except StopIteration: raise ValueError('目标输出被截断，缺少 RA_COMPLETE') from None
+   parts=line.split()
+   if parts and parts[0]=='RA_DIRECTED':
+    directed.append(parse_directed(parts,fn));continue
+   if not parts or parts[0]!='RA_COMPLETE':
+    raise ValueError('目标输出在 RA_COMPLETE 前混入非 directed 记录: '+line[:120])
+   complete=parts;break
+ else:
+  complete=get_record(it,'RA_COMPLETE')
  if len(complete)!=5 or complete[1]!=fn or complete[2:]!=[str(total_groups),str(total_values),'0']: raise ValueError('目标完成计数或失败数不符')
  try: extra=next(it)
  except StopIteration: extra=None
  if extra is not None: raise ValueError(f'完成标记后仍有记录: {extra[:120]}')
+ if directed_rows is not None: directed_rows.extend(directed)
  return vlenb,total_groups,total_values
 
 
@@ -852,7 +902,7 @@ def analyze(args):
   for role in ('oracle-'+f,'semantic-'+f,'elf-'+f,'binary-'+f):
    row=next(r for r in ids if r['role']==role)
    if not row.get('snapshot'): raise ValueError(f'缺少快照: {role}')
- output.mkdir(parents=True);stats=[];paired=[];coverage=[]
+ output.mkdir(parents=True);stats=[];paired=[];coverage=[];directed=[]
  # .partial suffix makes a killed or rejected analysis visibly incomplete.
  lanes=output/'lanes.csv.gz.partial';groups=output/'groups.csv.gz.partial'
  with gzip.open(lanes,'xt',newline='',encoding='ascii') as l, gzip.open(groups,'wt',newline='',encoding='ascii') as g:
@@ -860,13 +910,17 @@ def analyze(args):
   for f in fs:
    expected_tls=checked_tls(rd,f,ids,cmd)
    vlenb,ncases,nvalues=analyze_function(f,paths[f],snapshots['oracle-'+f].parent,lw,gw,stats,paired,expected_tls,snapshots['semantic-'+f],samples,nx_only,
-                     coverage_rows=coverage,lmuls=cell_lmuls)
+                     coverage_rows=coverage,lmuls=cell_lmuls,directed_rows=directed if cell else None)
    if not cell:
     coverage.append(dict(function=f,vlenb=vlenb,groups=ncases,emitted_lanes=nvalues,corpus_samples=sample_count(f,samples)))
  for row in ids: identity_path(row,rd)
  check_observer(observer_sha)
  for row in cmd:
   if row['label'].startswith(('nemu-','tls-final-')): check_streams(row)
+ if cell and fs==['expf']:
+  # directed 硬门必须有记录：空文件只可能来自旧版采集 ELF，必须暴露而不是静默放过。
+  if not directed: raise ValueError('expf 单格硬门没有 directed 记录（疑似旧版采集 ELF）')
+  csv_write(output/'directed.csv',DIRECTED_FIELDS,[dict((field,row[field]) for field in DIRECTED_FIELDS) for row in directed])
  stat_fields=('function','interface','lmul','frm','n','finite_n','nonfinite_n','exact_bits','max_ulp','mean_ulp','sum_ulp','ulp0','ulp1','ulp2','ulp3','ulp4plus','historic_predicate_exceeded',
               'ref_pos_zero','ref_neg_zero','ref_pos_inf','ref_neg_inf','ref_nan','got_pos_zero','got_neg_zero','got_pos_inf','got_neg_inf','got_nan',
               'zero_ref_exact_bits','inf_ref_exact_bits','nan_ref_exact_bits','nan_ref_got_nan')
@@ -898,6 +952,7 @@ def analyze(args):
         dict(role='execution_sha256',value=execution_sha)]
   for role,name in (('lanes','lanes.csv.gz'),('groups','groups.csv.gz'),('summary','summary.csv'),('paired','paired.csv'),('coverage','coverage.csv')):
    rows.append(dict(role=role+'_sha256',value=sha(output/name)))
+  if fs==['expf']: rows.append(dict(role='directed_sha256',value=sha(output/'directed.csv')))
  else:
   rows=[dict(role='run_role',value=plan[0]['role']),dict(role='archive_sha256',value=archive['sha256']),dict(role='functions',value=','.join(fs)),
         dict(role='environment_sha256',value=env_digest),dict(role='observer_sha256',value=observer_sha),
@@ -916,6 +971,10 @@ def identity_map(directory):
  # Single-cell runs add the judged-cell ledger; the legacy shape stays exact.
  cell_extra={'interfaces','lmuls','samples','max_instr','guest_instructions','exec_status'}
  if 'lmuls' in out: expected=expected | cell_extra
+ # expf 单格运行额外绑定 directed 硬门表格。
+ if 'directed_sha256' in out:
+  expected=expected | {'directed_sha256'}
+  if sha(directory/'directed.csv')!=out['directed_sha256']: raise ValueError('分析数据身份变化: directed.csv')
  if len(out)!=len(rows) or set(out)!=expected: raise ValueError('分析完成清单不完整')
  for role,name in files:
   if sha(directory/name)!=out[role+'_sha256']: raise ValueError('分析数据身份变化: '+name)

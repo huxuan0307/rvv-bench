@@ -1361,6 +1361,14 @@ CELL_COMPLETE_KEYS = ("run_role", "archive_sha256", "functions", "interfaces", "
                       "groups_sha256", "coverage_sha256")
 CELL_LANE_FIELDS = ("function", "interface", "lmul", "sample_id", "frm", "x_bits",
                     "z_bits", "y_bits")
+# expf 单格硬门的 directed 表格；由 rounding_accuracy.py analyze 从 UART 独立导出。
+CELL_DIRECTED_FIELDS = ("function", "interface", "lmul", "tag", "case_id", "n",
+                        "incoming_vl", "flags", "errno", "preset", "payload")
+CELL_DIRECTED_PRESET = 24
+CELL_DIRECTED_ERRNO = 89
+# 每个启用 LMUL 必须出现的 directed 组：25 个具名输入 + 正向/反向 mixed。
+CELL_DIRECTED_CASES = 25
+CELL_DIRECTED_MIXED = ("mixed_named", "mixed_named_reverse")
 CELL_GROUP_FIELDS = ("function", "interface", "lmul", "frm", "kind", "group_id", "n",
                      "emitted", "incoming_vl", "frm_after", "flags", "errno")
 CELL_SUMMARY_FIELDS = ("function", "interface", "lmul", "mask", "samples", "active",
@@ -1501,6 +1509,52 @@ def load_cell_complete(path, lane_sha, function, interfaces, lmuls, samples):
     if int(values["guest_instructions"]) >= int(values["max_instr"]):
         raise ValueError("COMPLETE.csv guest_instructions must be below the remembered cap")
     return values
+
+
+def load_cell_directed(path):
+    """Load and structurally validate the expf directed hard-gate table."""
+    rows, header = _load_rows(path)
+    missing = [field for field in CELL_DIRECTED_FIELDS if field not in header]
+    if missing:
+        raise ValueError("directed.csv is missing columns: " + ",".join(missing))
+    if not rows:
+        raise ValueError("directed.csv has no rows (old collector binary?)")
+    out = []
+    for line, row in enumerate(rows, 2):
+        if None in row or any(row.get(field) is None for field in CELL_DIRECTED_FIELDS):
+            raise ValueError(f"directed.csv line {line}: malformed row")
+        function = row["function"]
+        if function != "expf":
+            raise ValueError(f"directed.csv line {line}: only expf is supported")
+        interface = row["interface"]
+        if interface != "Nx":
+            raise ValueError(f"directed.csv line {line}: only Nx is supported")
+        try:
+            lmul = int(row["lmul"])
+            case_id = int(row["case_id"])
+            n = int(row["n"])
+            incoming = int(row["incoming_vl"])
+            flags = int(row["flags"])
+            err = int(row["errno"])
+            preset = int(row["preset"])
+        except ValueError:
+            raise ValueError(f"directed.csv line {line}: non-integer field") from None
+        if lmul not in (1, 2, 4, 8):
+            raise ValueError(f"directed.csv line {line}: invalid LMUL")
+        if case_id < 0 or not 0 < n <= 512 or incoming != n:
+            raise ValueError(f"directed.csv line {line}: invalid case/length/VL")
+        if not 0 <= flags <= 31 or preset != CELL_DIRECTED_PRESET:
+            raise ValueError(f"directed.csv line {line}: invalid flags/preset")
+        payload = row["payload"]
+        digits = 8
+        if len(payload) != 2 * digits * n or not re.fullmatch(r"[0-9a-f]+", payload):
+            raise ValueError(f"directed.csv line {line}: invalid payload")
+        xs = [int(payload[i * 2 * digits:(i * 2 + 1) * digits], 16) for i in range(n)]
+        ys = [int(payload[(i * 2 + 1) * digits:(i * 2 + 2) * digits], 16) for i in range(n)]
+        out.append(dict(function=function, interface=interface, lmul=lmul,
+                        tag=row["tag"], case_id=case_id, n=n, incoming_vl=incoming,
+                        flags=flags, errno=err, preset=preset, x_bits=xs, y_bits=ys))
+    return out
 
 
 def load_cell_lanes(path, function, interfaces, lmuls, samples, total):
@@ -1834,6 +1888,99 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
     return finish(numeric10, numeric35, semantic, reason)
 
 
+def judge_directed(rows, function, mpfr, precisions, lmuls=None):
+    """Judge the expf directed hard gate.
+
+    Expected fflags = preset NV|DZ ORed with every lane's exact expf class; the
+    preset sticky bits and errno=89 must survive unchanged.  Values are judged
+    with the same two true-ULP thresholds as the cell corpus.  Aggregated
+    per-call flags can only prove the union of the lane classes, not per-lane
+    attribution, which is the documented limit of one vector call.
+    """
+    if function != "expf":
+        raise ValueError("directed hard gate only supports expf")
+    if lmuls is not None:
+        expected_lmuls = {int(lmul) for lmul in lmuls}
+        by_lmul = {}
+        for row in rows:
+            by_lmul.setdefault(row["lmul"], []).append(row)
+        if set(by_lmul) != expected_lmuls:
+            raise ValueError("directed.csv LMUL coverage does not match --lmuls")
+        expected_cases = list(range(CELL_DIRECTED_CASES + len(CELL_DIRECTED_MIXED)))
+        for lmul, group in by_lmul.items():
+            if len(group) != len(expected_cases):
+                raise ValueError(f"directed.csv m{lmul}: incomplete case set")
+            if sorted(row["case_id"] for row in group) != expected_cases:
+                raise ValueError(f"directed.csv m{lmul}: case ids are not the contract set")
+            tags = [row["tag"] for row in group]
+            if len(set(tags)) != len(tags):
+                raise ValueError(f"directed.csv m{lmul}: duplicate tag")
+    counters = dict(rows=0, lanes=0, lane_fail=0, flag_fail=0, errno_fail=0,
+                    preset_fail=0, unresolved=0)
+    row_results, lane_results = [], []
+    for row in rows:
+        counters["rows"] += 1
+        want = CELL_DIRECTED_PRESET
+        row_fail = row_unresolved = False
+        row_reason = ""
+        if row["preset"] != CELL_DIRECTED_PRESET:
+            counters["preset_fail"] += 1
+            row_fail = True
+            row_reason = "preset_not_NV|DZ"
+        if row["errno"] != CELL_DIRECTED_ERRNO:
+            counters["errno_fail"] += 1
+            row_fail = True
+            row_reason = row_reason or "errno_not_preserved"
+        for lane, (x, y) in enumerate(zip(row["x_bits"], row["y_bits"])):
+            counters["lanes"] += 1
+            required = _expf_required_flags(mpfr, x, precisions)
+            if required is None:
+                counters["unresolved"] += 1
+                row_unresolved = True
+                lane_results.append(dict(case=row["tag"], lmul=row["lmul"],
+                                         case_id=row["case_id"], lane=lane,
+                                         x_bits=f"{x:08x}", y_bits=f"{y:08x}",
+                                         verdict="unresolved", reason="flag_class_unresolved"))
+                continue
+            want |= required
+            cert = certify_cell(mpfr, function, x, y, precisions)
+            ok = cert["verdict_1_0"] == "pass" and cert["verdict_3_5"] == "pass"
+            if ok:
+                verdict, reason = "pass", ""
+            elif cert["verdict_1_0"] == "unresolved" or cert["verdict_3_5"] == "unresolved":
+                verdict, reason = "unresolved", cert["reason"] or "value_unresolved"
+            else:
+                verdict, reason = "fail", cert["reason"] or "value"
+            if verdict == "fail":
+                counters["lane_fail"] += 1
+                row_fail = True
+                row_reason = row_reason or reason
+            if verdict == "unresolved":
+                row_unresolved = True
+            lane_results.append(dict(case=row["tag"], lmul=row["lmul"],
+                                     case_id=row["case_id"], lane=lane,
+                                     x_bits=f"{x:08x}", y_bits=f"{y:08x}",
+                                     verdict=verdict, reason=reason))
+        if not row_unresolved and row["flags"] != want:
+            counters["flag_fail"] += 1
+            row_fail = True
+            row_reason = row_reason or "flags_not_preset_or_required"
+        verdict = "fail" if row_fail else "unresolved" if row_unresolved else "pass"
+        row_results.append(dict(tag=row["tag"], lmul=row["lmul"],
+                                case_id=row["case_id"], n=row["n"],
+                                incoming_vl=row["incoming_vl"], flags=row["flags"],
+                                errno=row["errno"], preset=row["preset"],
+                                expected_flags="" if row_unresolved else want,
+                                verdict=verdict, reason=row_reason))
+    if counters["lane_fail"] or counters["flag_fail"] or counters["errno_fail"] or counters["preset_fail"]:
+        status = "fail"
+    elif counters["unresolved"]:
+        status = "unresolved"
+    else:
+        status = "pass"
+    return status, counters, row_results, lane_results
+
+
 def parse_cell_identity(text):
     """Validate SDK@EMU_SHA@REF@DRAM@vlen128 and split it into its five segments."""
     value = (text or "").strip()
@@ -1933,6 +2080,8 @@ def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram
         + f"observer_sha256: {complete['observer_sha256']}\n"
         + f"environment_sha256: {complete['environment_sha256']}\n"
         + f"lanes_sha256: {lane_sha}\n"
+        + ((f"directed_sha256: {complete['directed_sha256']}\n")
+           if complete.get('directed_sha256') else "")
         + f"guest_instructions: {complete['guest_instructions']}\n"
         + f"instr_cap: {complete['max_instr']}\n"
         + f"exec_status: {complete['exec_status']}\n", encoding="utf-8")
@@ -2027,6 +2176,21 @@ def cell_main(argv):
         lanes = load_cell_lanes(args.lanes, function, interfaces, lmuls, args.samples,
                                 corpus["count"])
         mpfr = MPFR(args.mpfr_library)
+        directed = None
+        if function == "expf":
+            # expf 单格运行必须携带 directed 硬门证据；旧采集 ELF 会被拒收。
+            directed_sha = complete.get("directed_sha256")
+            if not directed_sha:
+                raise ValueError("expf cell run lacks directed hard-gate evidence "
+                                 "(old collector ELF?): COMPLETE.csv has no directed_sha256")
+            directed_path = Path(args.complete).resolve().parent / "directed.csv"
+            if not directed_path.is_file():
+                raise ValueError("expf cell run lacks directed.csv beside COMPLETE.csv")
+            if digest_file(directed_path) != directed_sha:
+                raise ValueError("directed.csv SHA256 does not match COMPLETE.csv")
+            directed = load_cell_directed(directed_path)
+        elif "directed_sha256" in complete:
+            raise ValueError("non-expf cell run unexpectedly carries directed evidence")
         state = None
         if args.groups:
             state, problems = load_cell_state(args.groups, function, semantics, interfaces,
@@ -2078,6 +2242,32 @@ def cell_main(argv):
                             "errno_evidence", "flag_unresolved", "vl_contract"):
                     writer.writerow((key, state[key]))
                 writer.writerow(("status", state_status))
+        directed_status = "not_checked"
+        directed_counts = None
+        if directed is not None:
+            directed_status, directed_counts, directed_rows, directed_lanes = judge_directed(
+                directed, function, mpfr, precisions, lmuls=lmuls)
+            with (args.out_dir / "directed-check.tsv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
+                writer.writerow(("check", "count"))
+                for key in ("rows", "lanes", "lane_fail", "flag_fail", "errno_fail",
+                            "preset_fail", "unresolved"):
+                    writer.writerow((key, directed_counts[key]))
+                writer.writerow(("status", directed_status))
+            fields = ("tag", "lmul", "case_id", "n", "incoming_vl", "flags", "errno",
+                      "expected_flags", "preset", "verdict", "reason")
+            with (args.out_dir / "directed-check.csv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+                writer.writeheader()
+                for row in directed_rows:
+                    writer.writerow({field: row[field] for field in fields})
+            fields = ("case", "lmul", "case_id", "lane", "x_bits", "y_bits",
+                      "verdict", "reason")
+            with (args.out_dir / "directed-per-lane.csv").open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+                writer.writeheader()
+                for row in directed_lanes:
+                    writer.writerow({field: row[field] for field in fields})
         for row in summary:
             row["state"] = state_status
         with (args.out_dir / "summary.tsv").open("w", newline="", encoding="utf-8") as stream:
@@ -2087,15 +2277,23 @@ def cell_main(argv):
                 writer.writerow([row[field] for field in CELL_SUMMARY_FIELDS])
         failed = [row for row in summary if row["verdict"] != "pass"]
         narrative = (f"# cells={len(summary)} failed_or_unresolved={len(failed)} "
-                     f"state={state_status} "
+                     f"state={state_status} directed={directed_status} "
                      f"thresholds={','.join(CELL_THRESHOLD_NAMES)} "
                      f"(both judged from the same lanes)")
+        if directed_counts is not None:
+            narrative += (f" directed_rows={directed_counts['rows']}"
+                          f" directed_lanes={directed_counts['lanes']}"
+                          f" flag_fail={directed_counts['flag_fail']}"
+                          f" lane_fail={directed_counts['lane_fail']}"
+                          f" errno_fail={directed_counts['errno_fail']}"
+                          f" unresolved={directed_counts['unresolved']}")
         if state is not None and state["vl_contract"]:
             narrative += (f" vl_contract={state['vl_contract']}"
                           f" (vl=0 probes raise: the Nx entries select VLMAX internally;"
                           f" every judged cell enters with vl=VLMAX)")
         print(narrative, file=sys.stderr)
-        ok = not failed and state_status in ("pass", "not_checked")
+        ok = (not failed and state_status in ("pass", "not_checked")
+              and directed_status in ("pass", "not_checked"))
         if args.evidence_dir is not None:
             identity = cell_evidence(args.evidence_dir, summary, complete, lane_sha,
                                      args.source, refmodel, dram, args.command,
