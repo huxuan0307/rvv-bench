@@ -53,45 +53,30 @@ FIELDS = ("function", "interface", "lmul", "sample_id", "frm", "x_bits", "z_bits
 # selection metadata; y_bits is the first atan2 operand, x_bits the second.
 CORPUS_FIELDS = ("function", "idx", "class", "y_bits", "x_bits")
 MODES = ("RNE", "RTZ", "RDN", "RUP", "RMM")
-FUNCTIONS = ("sin", "cos", "log", "logf", "exp", "expf", "pow")
-# The MPFR oracle covers these four functions too (b013a71 extension).  They
-# are opt-in selections: the default --functions stays the legacy seven so
-# existing CLI behavior and oracle directories remain unchanged.
-EXTRA_FUNCTIONS = ("atan", "acos", "log10", "atan2")
-# Opt-in f32 VLA Nx cell functions (cosf).  The default FUNCTIONS stays the
-# legacy seven and the legacy analyzer rejects these names, so registering them
-# here only enables the explicit `--cell-gate` path and the MPFR oracle table.
-CELL_FUNCTIONS = ("cosf",)
+# The baseline registers cosf only; all per-function lists come from the one
+# registry module instead of being copied into this analyzer.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from function_registry import (  # noqa: E402
+    ACCURACY_CELL_FUNCTIONS,
+    ACCURACY_EXTRA_FUNCTIONS,
+    ACCURACY_LEGACY_FUNCTIONS,
+)
+FUNCTIONS = ACCURACY_LEGACY_FUNCTIONS
+EXTRA_FUNCTIONS = ACCURACY_EXTRA_FUNCTIONS
+CELL_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
 ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
 # Registration of the true-value MPFR entry point per collected function name.
 # `cosf` is an f32 format, not a separate MPFR function: the B32 Format carries
 # the width and precision, so the oracle is plain mpfr_cos.
-TRUTH_SYMBOL = {"expf": "exp", "logf": "log", "cosf": "cos"}
+TRUTH_SYMBOL = {"cosf": "cos"}
 # Two-real-operand functions: z_bits is the second operand (pow base/exp,
-# atan2 y/x).
-BINARY = ("pow", "atan2")
+# atan2 y/x).  The cosf-only baseline has none.
+BINARY = ()
 # Frozen experiment identities, not inputs inferred from the current directory.
+# The cell path owns its corpus; no legacy UNIT is registered.
 UNIT = {
-    "sin": ("trigvec-unit-data.h", 103084, "247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d", "trig_unit_input", None, "trig_unit_sin"),
-    "cos": ("trigvec-unit-data.h", 103084, "247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d", "trig_unit_input", None, "trig_unit_cos"),
-    "log": ("log-unit.h", 104965, "e07f8f882e82a1000fe2e785199bf0ebba2872e1f6a900decb0ccd2217b5e208", "unit_input", None, "unit_reference"),
-    "logf": ("logf-unit.h", 101385, "f5f37d8873c667f8e3a0c8c3576c1c93535695b04069ee352d6f16fbbe7ce1d1", "unit_input", None, "unit_reference"),
-    "exp": ("exp-unit.h", 102039, "86b1414a952b04f5e30f62ba78e441dfc11b51f83a3fa65889c84e354cf64274", "unit_input", None, "unit_reference"),
-    "expf": ("expf-unit.h", 100608, "d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106", "unit_input", None, "unit_reference"),
-    "pow": ("powvec_unit_data.h", 124238, "a4dbbb9daea603282f8f4df2734cf18e1075fc5adaff02c2a4fb7e5ff187898e", "powvec_unit_x", "powvec_unit_z", "powvec_unit_reference"),
-    "atan": ("atan.h", 1024, "8a04a576598909c1212e54395e285f770477d13af41d055a17fd47188945469f", "input_bits", None, "reference_bits"),
-    "acos": ("acos.h", 1024, "8db89b881800aa8de5c6ed36382cd0247aee1fc7d1eb3ea78ced9057e6222b28", "input_bits", None, "reference_bits"),
-    "log10": ("log10.h", 1024, "65edb80043ef74474bdb5bac3ab1f8cda4d1e1be0fbf0ca2bebbf0d2941523a6", "input_bits", None, "reference_bits"),
-    "atan2": ("atan2.h", 1024, "3f49c37d21c34814ff107d5440897a474975008da84c006db4ba01ad8298eb00", "input_bits", "second_bits", "reference_bits"),
 }
 PERF_HASH = {
-    "sin": "b11fcecdf5ff37e6c480a7a7fe2d749c2e15884bd36b3e82bba9b91d32f5090e",
-    "cos": "7e15440503cf2390d746f22770934be6b2c1fd18abe7d2308fa4bc19649ad82f",
-    "log": "082b728a147dc0aa8a954fc9dcd4b8c9786691240f2a669c1d3a2248a966c5b3",
-    "logf": "e4882a26a71fc1ede17d0fce2bd4dd7de066e0905d6f3e4ae2a28e696b8a3930",
-    "exp": "ff3a201b449ae48cb1042075245e9d356602c255aecf34d4d31b4ad802115f25",
-    "expf": "27e6ab96bab056ba8306820143465bf84d38ebe0d596a098c8543d9add598c7e",
-    "pow": "209978106882fd781cf10e83f003d1bb644600e2460e607597bdb21f05a59978",
 }
 NUMERICAL_CATEGORIES = ("normal_range", "subnormal_range", "below_minsubnormal", "cross_minsubnormal", "exact_zero")
 RNDD, RNDU, RNDN = 3, 2, 0  # MPFR's enum, NOT RISC-V frm encodings.
@@ -255,6 +240,10 @@ class MPFR:
             symbol = TRUTH_SYMBOL.get(name, name)
             args = [p, p, p, integer] if name in BINARY else [p, p, integer]
             self.ops[name] = bind("mpfr_" + symbol, args, integer)
+            # cosf's truth is plain mpfr_cos; expose that alias without
+            # registering cos as a separate benchmark function.
+            if symbol != name:
+                self.ops[symbol] = self.ops[name]
         if ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(long) != 8:
             raise RuntimeError("ctypes MPFR binding requires an LP64 host")
 

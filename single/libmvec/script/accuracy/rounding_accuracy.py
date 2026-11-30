@@ -31,16 +31,23 @@ ROOT = HARNESS.parents[1]
 UNIT = HARNESS / 'tests/unit'
 ABI = HARNESS / 'tests/abi'
 RUNTIME = HARNESS / 'runtime'
-FUNCTIONS = ('log', 'exp', 'expf', 'logf', 'pow', 'sin', 'cos')
+# The baseline registers cosf only; all per-function lists come from the one
+# registry module instead of being copied into this collector.
+sys.path.insert(0, str(HERE.parent))
+from function_registry import (  # noqa: E402
+    ACCURACY_CELL_FUNCTIONS,
+    ACCURACY_EXTRA_FUNCTIONS,
+    ACCURACY_LEGACY_FUNCTIONS,
+)
+FUNCTIONS = ACCURACY_LEGACY_FUNCTIONS
 # Migrated four-function path: Nx m1/m2 only, fixed 1024-sample MPFR oracle
 # headers pinned with the same b013a71 SHA256 values as mpfr_accuracy.py.
-EXTRA_FUNCTIONS = ('atan', 'atan2', 'acos', 'log10')
-# Opt-in f32 VLA Nx cells (cosf).  FUNCTIONS keeps the default seven-function
-# behaviour: cosf runs only when explicitly selected with --functions cosf.
-# The installed archive exports only `_ZGV{m}Nxv_cosf` (variable Nx, unmasked),
-# so a cell is (interface=Nx, LMUL in --lmuls, mask=unmasked) and masked or
-# fixed-N cosf cells are rejected instead of being silently skipped.
-CELL_FUNCTIONS = ('cosf',)
+EXTRA_FUNCTIONS = ACCURACY_EXTRA_FUNCTIONS
+# Opt-in f32 VLA Nx cells (cosf).  The installed archive exports only
+# `_ZGV{m}Nxv_cosf` (variable Nx, unmasked), so a cell is
+# (interface=Nx, LMUL in --lmuls, mask=unmasked) and masked or fixed-N cosf
+# cells are rejected instead of being silently skipped.
+CELL_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
 CELL_LMULS = (1, 2, 4, 8)
 CELL_SEMANTICS = 'cosf-semantics.h'
 # Fixed semantic probe grid for cell runs: one input broadcast across every
@@ -53,21 +60,8 @@ CELL_COVERAGE_FIELDS = ('function', 'interface', 'lmul', 'mask', 'segment',
                         'expected_calls', 'observed_calls', 'expected_lanes',
                         'observed_lanes', 'status')
 ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
-BINARY_FUNCTIONS = ('pow', 'atan2')
+BINARY_FUNCTIONS = ()
 FIXTURES = {
- 'exp': ('exp-unit.h',102039,1,'86b1414a952b04f5e30f62ba78e441dfc11b51f83a3fa65889c84e354cf64274'),
- 'expf': ('expf-unit.h',100608,2,'d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106'),
- 'logf': ('logf-unit.h',101385,3,'f5f37d8873c667f8e3a0c8c3576c1c93535695b04069ee352d6f16fbbe7ce1d1'),
- 'log': ('log-unit.h',104965,1,'e07f8f882e82a1000fe2e785199bf0ebba2872e1f6a900decb0ccd2217b5e208'),
- 'sin': ('trigvec-unit-data.h',103084,1,'247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d'),
- 'cos': ('trigvec-unit-data.h',103084,1,'247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d'),
- 'pow': ('powvec_unit_data.h',124238,1,'a4dbbb9daea603282f8f4df2734cf18e1075fc5adaff02c2a4fb7e5ff187898e'),
- # limit=0: the historic value predicate is not defined for these; the MPFR
- # RNE truth gate consumes the lanes instead.
- 'atan': ('atan.h',1024,0,'8a04a576598909c1212e54395e285f770477d13af41d055a17fd47188945469f'),
- 'atan2': ('atan2.h',1024,0,'3f49c37d21c34814ff107d5440897a474975008da84c006db4ba01ad8298eb00'),
- 'acos': ('acos.h',1024,0,'8db89b881800aa8de5c6ed36382cd0247aee1fc7d1eb3ea78ced9057e6222b28'),
- 'log10': ('log10.h',1024,0,'65edb80043ef74474bdb5bac3ab1f8cda4d1e1be0fbf0ca2bebbf0d2941523a6'),
  # Frozen cosf accuracy corpus (materialize_precision_corpus.py output, copied
  # into tests/accuracy/oracles and shipped beside its manifest and SHA256SUMS).
  # limit=0: the historic encoding-step predicate is not defined here; the MPFR

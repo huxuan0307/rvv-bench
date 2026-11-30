@@ -104,47 +104,10 @@ typedef struct
   const float *(*seed1f) (void);
 } pair_function;
 
+#define PAIR_ROW(name, group, init, s0, s1, count, fnv, pairfnv, s0f, s1f)     \
+  { name, group, init, s0, s1, count, fnv, pairfnv, s0f, s1f },
 static const pair_function pair_functions[] = {
-#ifdef PAIRED_GROUP_ATAN
-  { "atan", &pair_group_atan, pair_atan_seed_init, pair_atan_seed0_ptr,
-    pair_atan_seed1_ptr, pair_atan_seed_count, pair_atan_seed_fnv,
-    pair_atan_pair_fnv },
-#endif
-#ifdef PAIRED_GROUP_ATAN2
-  { "atan2", &pair_group_atan2, pair_atan2_seed_init, pair_atan2_seed0_ptr,
-    pair_atan2_seed1_ptr, pair_atan2_seed_count, pair_atan2_seed_fnv,
-    pair_atan2_pair_fnv },
-#endif
-#ifdef PAIRED_GROUP_ACOS
-  { "acos", &pair_group_acos, pair_acos_seed_init, pair_acos_seed0_ptr,
-    pair_acos_seed1_ptr, pair_acos_seed_count, pair_acos_seed_fnv,
-    pair_acos_pair_fnv },
-#endif
-#ifdef PAIRED_GROUP_LOG10
-  { "log10", &pair_group_log10, pair_log10_seed_init, pair_log10_seed0_ptr,
-    pair_log10_seed1_ptr, pair_log10_seed_count, pair_log10_seed_fnv,
-    pair_log10_pair_fnv },
-#endif
-#ifdef PAIRED_GROUP_SIN
-  { "sin", &pair_group_sin, pair_sin_seed_init, pair_sin_seed0_ptr,
-    pair_sin_seed1_ptr, pair_sin_seed_count, pair_sin_seed_fnv,
-    pair_sin_pair_fnv },
-#endif
-#ifdef PAIRED_GROUP_EXP
-  { "exp", &pair_group_exp, pair_exp_seed_init, pair_exp_seed0_ptr,
-    pair_exp_seed1_ptr, pair_exp_seed_count, pair_exp_seed_fnv,
-    pair_exp_pair_fnv },
-#endif
-#ifdef PAIRED_GROUP_COSF
-  { "cosf", &pair_group_cosf, pair_cosf_seed_init, 0, 0,
-    pair_cosf_seed_count, pair_cosf_seed_fnv, pair_cosf_pair_fnv,
-    pair_cosf_seed0_ptr, pair_cosf_seed1_ptr },
-#endif
-#ifdef PAIRED_GROUP_CALIB
-  { "calib", &pair_group_calib, pair_atan_seed_init, pair_atan_seed0_ptr,
-    pair_atan_seed1_ptr, pair_atan_seed_count, pair_atan_seed_fnv,
-    pair_atan_pair_fnv },
-#endif
+  PAIRED_FUNCTION_TABLE (PAIR_ROW)
 };
 
 #define PAIR_NFUNCS (sizeof (pair_functions) / sizeof (pair_functions[0]))

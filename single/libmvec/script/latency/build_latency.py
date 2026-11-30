@@ -26,6 +26,13 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from function_registry import (  # noqa: E402
+    PAIRED_AUTO_FUNCTIONS as REGISTERED_PAIRED_AUTO_FUNCTIONS,
+    PAIRED_F32_FUNCTIONS as REGISTERED_PAIRED_F32_FUNCTIONS,
+    PAIRED_FUNCTIONS as REGISTERED_PAIRED_FUNCTIONS,
+    PAIRED_LATENCY_ONLY_FUNCTIONS as REGISTERED_PAIRED_LATENCY_ONLY_FUNCTIONS,
+)
 LIB = HERE.parents[1]
 REPO = HERE.parents[3]
 LATENCY = LIB / "latency"
@@ -630,15 +637,16 @@ def audit_noop(objdump, nm, path, outdir, label):
 # ==========================================================================
 # paired exact-input protocol (--protocol paired)
 # ==========================================================================
-PAIRED_DEFAULT_FUNCTIONS = ("atan", "atan2", "acos", "log10")
-PAIRED_FUNCTIONS = (*PAIRED_DEFAULT_FUNCTIONS, "sin", "exp", "cosf")
-# binary32 (SEW=32) families of the paired protocol.  Only cosf is registered
-# here so far: its frozen ABI is the four VLA-unmasked entries
-# _ZGV{L}Nxv_cosf (LMUL m1/m2/m4/m8), one vector argument and no vl.
-PAIRED_F32_FUNCTIONS = ("cosf",)
+# All paired registrations come from the one registry module.
+PAIRED_DEFAULT_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
+PAIRED_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
+# binary32 (SEW=32) families of the paired protocol.  The baseline registers
+# cosf: its frozen ABI is the four VLA-unmasked entries _ZGV{L}Nxv_cosf
+# (LMUL m1/m2/m4/m8), one vector argument and no vl.
+PAIRED_F32_FUNCTIONS = REGISTERED_PAIRED_F32_FUNCTIONS
 # Families that register latency probes only: their four-stream throughput twin
 # is out of scope for the K=1 dependency-chain measurement.
-PAIRED_LATENCY_ONLY_FUNCTIONS = ("cosf",)
+PAIRED_LATENCY_ONLY_FUNCTIONS = REGISTERED_PAIRED_LATENCY_ONLY_FUNCTIONS
 PAIRED_UNARY_DEFAULT_N = "128,256"
 # binary32 needs a wider corpus slice per call: the K=1 window has
 # ncall = N / lanes calls, and at m8 (32 lanes) N=128 leaves four calls per
@@ -683,8 +691,8 @@ PAIRED_CASE_DIMS = (("m1", "fixed", False), ("m1", "scalable", False),
                     ("m4", "fixed", True), ("m4", "scalable", True),
                     ("m8", "fixed", False), ("m8", "scalable", False),
                     ("m8", "fixed", True), ("m8", "scalable", True))
-# 自动向量化用例只对这两个函数开放。
-PAIRED_AUTO_FUNCTIONS = ("sin", "exp")
+# 自动向量化用例只对注册表列出的函数开放；cosf 基线不注册 auto 家族。
+PAIRED_AUTO_FUNCTIONS = REGISTERED_PAIRED_AUTO_FUNCTIONS
 # cosf registers only the VLA-unmasked cell of each LMUL: the candidate archive
 # defines _ZGV{L}Nxv_cosf (one vector argument, no vl) and no fixed or masked
 # entry, so other cells would not even link.
@@ -1066,7 +1074,8 @@ def build_paired(args):
     paths += [LATENCY / name for name in ("paired_main.c", "paired_protocol.h",
                                            "paired_probe_impl.inc",
                                            "paired_probe_f32.inc",
-                                           "paired_bridge.h", "paired_api.h")]
+                                           "paired_bridge.h", "paired_api.h",
+                                           "paired_registry.h")]
     if args.calib:
         paths.append(LATENCY / "paired_calib.c")
     paths += RUNTIME_SOURCES + [PAIR_TLS_LD, PAIR_TLS_ANCHOR, PAIR_ENTRY_RNE,
