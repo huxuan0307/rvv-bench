@@ -13,6 +13,7 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import re
 import sys
 import tempfile
 import unittest
@@ -915,7 +916,7 @@ if __name__ == '__main__':
 
 
 class DirectedHardGateTests(unittest.TestCase):
-    """expf cell directed hard gate: sticky NV|DZ + errno=89 + exact class."""
+    """expf cell directed hard gate: fixed guest contract, state vs math tiers."""
 
     def setUp(self):
         try:
@@ -941,25 +942,144 @@ class DirectedHardGateTests(unittest.TestCase):
                 writer.writerow(row)
         return path
 
-    def normal_nx_row(self):
-        x = 0x3F800000
+    def expected_y(self, x):
+        if x & 0x7F800000 == 0x7F800000:
+            if x & 0x007FFFFF == 0:
+                return 0x7F800000 if not (x >> 31) else 0x00000000
+            return 0x7FC00000
+        if x & 0x7FFFFFFF == 0:
+            return 0x3F800000
+        required = m._expf_required_flags(self.mpfr, x, self.precisions)
+        if required is not None and required & m.EXP_FLAG_OF:
+            return 0x7F800000
         bounds, _signs, status = self.mpfr.bounds('expf', x, None, m.B32, 512)
         self.assertEqual(status, 'ok')
-        y = m.round_rne_bits(bounds[0], m.B32)
-        required = m._expf_required_flags(self.mpfr, x, self.precisions)
-        self.assertEqual(required, m.EXP_FLAG_NX)
-        return self.row('normal_nx', [x], [y], 24 | required)
+        return m.round_rne_bits(bounds[0], m.B32)
 
-    def test_cell_header_marks_only_expf_hard_gate(self):
-        cosf = r.cell_case_lines('cosf', Path('x'), [(0, 0)], (1,), 8)
-        expf = r.cell_case_lines('expf', Path('x'), [(0, 0)], (1,), 8)
-        self.assertNotIn('#define RA_ABI_GATE 1', cosf)
-        self.assertIn('#define RA_ABI_GATE 1', expf)
+    def full_rows(self, lmul=1):
+        _n, cases = m.directed_contract_cases(lmul)
+        rows = []
+        for case_id, (tag, xs) in enumerate(cases):
+            ys = [self.expected_y(x) for x in xs]
+            flags = 24
+            for x in xs:
+                required = m._expf_required_flags(self.mpfr, x, self.precisions)
+                self.assertIsNotNone(required, hex(x))
+                flags |= required
+            rows.append(self.row(tag, xs, ys, flags, lmul=lmul, case_id=case_id))
+        return rows
+
+    def load_rows(self, rows, directory):
+        return m.load_cell_directed(self.write_table(rows, directory))
+
+    def test_contract_tables_match_guest_and_each_other(self):
+        self.assertEqual(r.CELL_DIRECTED_NAMED, m.CELL_DIRECTED_NAMED)
+        self.assertEqual(len(m.CELL_DIRECTED_NAMED), 28)
+        # 具名表必须与 guest 的 directed_named[] 完全一致（位型与顺序）。
+        source = Path(__file__).resolve().parents[2] / 'tests/accuracy/rounding_accuracy.c'
+        text = source.read_text(encoding='utf-8')
+        body = text[text.index('static const directed_named_t directed_named[]={'):]
+        body = body[:body.index('};')]
+        entries = tuple((tag, int(bits, 16)) for tag, bits in re.findall(
+            r'\{"([a-z0-9_]+)",UINT32_C\(0x([0-9a-fA-F]+)\)\}', body))
+        self.assertEqual(entries, m.CELL_DIRECTED_NAMED)
+        contract = dict((tag, bits) for tag, bits in m.CELL_DIRECTED_NAMED)
+        self.assertEqual(contract['exp_min_normal_hi'], 0xC2AEAC4F)
+        self.assertEqual(contract['exp_min_normal_lo'], 0xC2AEAC50)
+        self.assertEqual(contract['exp_uf_zero'], 0xC2CFF1B5)
+
+    def test_min_normal_output_and_final_underflow_bits(self):
+        # 契约 §2 的最小正规输出过渡和向零过渡；真值类别由 MPFR 决定。
+        cases = {
+            0xC2AEAC4F: (0x00800026, m.EXP_FLAG_NX),
+            0xC2AEAC50: (0x007FFFE6, m.EXP_FLAG_UF | m.EXP_FLAG_NX),
+            0xC2CFF1B4: (0x00000001, m.EXP_FLAG_UF | m.EXP_FLAG_NX),
+            0xC2CFF1B5: (0x00000000, m.EXP_FLAG_UF | m.EXP_FLAG_NX),
+        }
+        for x, (y, required) in cases.items():
+            self.assertEqual(self.expected_y(x), y, hex(x))
+            self.assertEqual(m._expf_required_flags(self.mpfr, x, self.precisions),
+                             required, hex(x))
+
+    def test_judge_accepts_the_full_fixed_contract_for_each_lmul(self):
+        for lmul in (1, 2, 4, 8):
+            rows = self.full_rows(lmul)
+            with tempfile.TemporaryDirectory() as temp:
+                loaded = self.load_rows(rows, temp)
+            status, counters, _rows, _lanes, tiers = m.judge_directed(
+                loaded, 'expf', self.mpfr, self.precisions, lmuls=(lmul,))
+            self.assertEqual(status, 'pass', (lmul, counters))
+            self.assertEqual(counters['hard_fail'], 0)
+            self.assertEqual(counters['flag_fail'], 0)
+            self.assertEqual(counters['errno_fail'], 0)
+            self.assertEqual(counters['lanes'], 4 * lmul * len(rows))
+            self.assertTrue(all(tier['fail'] == 0 and tier['unresolved'] == 0
+                                for tier in tiers[lmul].values()))
+
+    def test_contract_rejects_tag_bit_and_mixed_order_deviations(self):
+        base = self.full_rows(1)
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = self.load_rows(base, temp)
+
+        def reject(rows):
+            with self.assertRaises(ValueError):
+                m.judge_directed(rows, 'expf', self.mpfr, self.precisions, lmuls=(1,))
+
+        rows = [dict(row) for row in loaded]
+        rows[0]['tag'] = 'bogus'
+        reject(rows)
+        rows = [dict(row) for row in loaded]
+        one = next(i for i, row in enumerate(rows) if row['tag'] == 'one')
+        rows[one]['x_bits'] = [0] * rows[one]['n']
+        reject(rows)
+        rows = [dict(row) for row in loaded]
+        mixed = next(i for i, row in enumerate(rows) if row['tag'] == 'mixed_named')
+        rows[mixed]['x_bits'] = list(reversed(rows[mixed]['x_bits']))
+        reject(rows)
+        rows = [dict(row) for row in loaded]
+        rows[0]['n'] = rows[0]['incoming_vl'] = 3
+        reject(rows)
+        rows = [dict(row) for row in loaded if row['tag'] != 'mixed_named_reverse']
+        reject(rows)
+
+    def test_one_ulp_miss_is_not_a_state_or_3_5_failure(self):
+        rows = self.full_rows(1)
+        one = next(row for row in rows if row['tag'] == 'one')
+        payload = one['payload']
+        # 把 exp(1) 的 1 ULP 精度内结果抬高 2 ULP；输入位型/flag 不变。
+        y = int(payload[8:16], 16) + 2
+        one['payload'] = payload[:8] + ('%08x' % y) + payload[16:]
+        with tempfile.TemporaryDirectory() as temp:
+            loaded = self.load_rows(rows, temp)
+        status, counters, _rows, _lanes, tiers = m.judge_directed(
+            loaded, 'expf', self.mpfr, self.precisions, lmuls=(1,))
+        self.assertEqual(status, 'pass', counters)
+        self.assertEqual(counters['hard_fail'], 0)
+        self.assertEqual(counters['semantic_fail'], 0)
+        self.assertGreater(tiers[1]['1.0']['fail'], 0)
+        self.assertEqual(tiers[1]['3.5']['fail'], 0)
+        self.assertEqual(tiers[1]['3.5']['unresolved'], 0)
+
+    def test_summary_merge_keeps_the_tiers_independent(self):
+        summary = [dict(function='expf', interface='Nx', lmul='1', mask='unmasked',
+                        samples='4', active='4', inactive='0', state='pass',
+                        pass_1_0='4', fail_1_0='0', unresolved_1_0='0',
+                        ulp_1_0='0.500000', pass_3_5='4', fail_3_5='0',
+                        unresolved_3_5='0', ulp_3_5='0.500000', verdict='pass')
+                   for _ in range(1)]
+        tiers = {1: {'1.0': dict(pass_=3, fail=1, unresolved=0, max_ulp=2.0),
+                     '3.5': dict(pass_=4, fail=0, unresolved=0, max_ulp=2.0)}}
+        m.merge_directed_summary(summary, tiers)
+        row = summary[0]
+        self.assertEqual((row['directed_pass_1_0'], row['directed_fail_1_0'],
+                          row['directed_ulp_1_0']), (3, 1, '2.000000'))
+        self.assertEqual((row['directed_pass_3_5'], row['directed_fail_3_5']), (4, 0))
+        self.assertEqual(row['verdict'], 'fail')
+        tiers[1]['1.0'] = dict(pass_=4, fail=0, unresolved=0, max_ulp=1.0)
+        m.merge_directed_summary(summary, tiers)
+        self.assertEqual(row['verdict'], 'pass')
 
     def test_threshold_neighbours_follow_truth_not_spelling(self):
-        # 0x42b17217 is just below the expf overflow threshold and must be a
-        # finite NX result; 0x42b17218 crosses it and must raise OF|NX.  The
-        # C collector names inputs only, so the verifier must derive the class.
         cases = {
             0x42B17217: m.EXP_FLAG_NX,
             0x42B17218: m.EXP_FLAG_OF | m.EXP_FLAG_NX,
@@ -970,111 +1090,49 @@ class DirectedHardGateTests(unittest.TestCase):
         for lane, (x, required) in enumerate(cases.items()):
             self.assertEqual(m._expf_required_flags(self.mpfr, x, self.precisions),
                              required, hex(x))
-            if required & m.EXP_FLAG_OF:
-                y = 0x7F800000
-            elif required & m.EXP_FLAG_UF:
-                y = 0x00000000
-            else:
-                bounds, _signs, status = self.mpfr.bounds('expf', x, None, m.B32, 512)
-                self.assertEqual(status, 'ok')
-                y = m.round_rne_bits(bounds[0], m.B32)
-            rows.append(self.row('threshold_%d' % lane, [x], [y],
+            rows.append(self.row('threshold_%d' % lane, [x], [self.expected_y(x)],
                                  24 | required, case_id=lane))
         with tempfile.TemporaryDirectory() as temp:
-            loaded = m.load_cell_directed(self.write_table(rows, temp))
-        status, counters, row_results, _lanes = m.judge_directed(
+            loaded = self.load_rows(rows, temp)
+        status, counters, _rows, _lanes, _tiers = m.judge_directed(
             loaded, 'expf', self.mpfr, self.precisions)
-        self.assertEqual(status, 'pass', (counters, row_results))
-        self.assertEqual(counters['flag_fail'], 0)
-        self.assertEqual(counters['lane_fail'], 0)
-
-    def test_deep_overflow_and_underflow_classes(self):
-        # Explicit deep samples far from the boundary: 2^7 > overflow threshold
-        # input and -2^7 for underflow, both must match the truth-derived class.
-        rows = [
-            self.row('deep_overflow', [0x43000000], [0x7F800000],
-                     24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX),
-            self.row('deep_underflow', [0xC3000000], [0x00000000],
-                     24 | m.EXP_FLAG_UF | m.EXP_FLAG_NX),
-        ]
-        with tempfile.TemporaryDirectory() as temp:
-            loaded = m.load_cell_directed(self.write_table(rows, temp))
-        status, counters, row_results, _lanes = m.judge_directed(
-            loaded, 'expf', self.mpfr, self.precisions)
-        self.assertEqual(status, 'pass', (counters, row_results))
-        self.assertEqual((counters['flag_fail'], counters['lane_fail']), (0, 0))
+        self.assertEqual(status, 'pass', (counters,))
+        self.assertEqual((counters['flag_fail'], counters['hard_fail']), (0, 0))
 
     def test_wrong_flag_on_threshold_neighbour_fails(self):
-        # Writing OF|NX for the below-threshold neighbour must fail the gate.
         x = 0x42B17217
-        bounds, _signs, status = self.mpfr.bounds('expf', x, None, m.B32, 512)
-        self.assertEqual(status, 'ok')
-        y = m.round_rne_bits(bounds[0], m.B32)
-        row = self.row('wrong_neighbour', [x], [y], 24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX)
+        row = self.row('wrong_neighbour', [x], [self.expected_y(x)],
+                       24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX)
         with tempfile.TemporaryDirectory() as temp:
-            loaded = m.load_cell_directed(self.write_table([row], temp))
-        status, counters, _rows, _lanes = m.judge_directed(
+            loaded = self.load_rows([row], temp)
+        status, counters, _rows, _lanes, _tiers = m.judge_directed(
             loaded, 'expf', self.mpfr, self.precisions)
         self.assertEqual(status, 'fail')
         self.assertGreater(counters['flag_fail'], 0)
 
-    def test_load_and_judge_accepts_exact_contract(self):
-        rows = [
-            self.row('zero', [0x00000000, 0x80000000],
-                     [0x3F800000, 0x3F800000], 24),
-            self.row('inf', [0x7F800000, 0xFF800000],
-                     [0x7F800000, 0x00000000], 24),
-            self.row('qnan', [0x7FC00000, 0xFFC00001],
-                     [0x7FC00000, 0x7FC00000], 24),
-            self.row('snan', [0x7F800001, 0xFF800123],
-                     [0x7FC00000, 0x7FC00000], 24 | m.EXP_FLAG_INVALID),
-            self.row('overflow', [0x42B17218, 0x7F7FFFFF],
-                     [0x7F800000, 0x7F800000],
-                     24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX),
-            self.row('underflow', [0xC2CFF1B4, 0xC2D00000],
-                     [0x00000000, 0x00000000],
-                     24 | m.EXP_FLAG_UF | m.EXP_FLAG_NX),
-            self.normal_nx_row(),
-            self.row('mixed', [0x42B17218, 0xC2CFF1B4, 0x00000000,
-                               0x7F800001, 0x3F800000],
-                     [0x7F800000, 0x00000000, 0x3F800000, 0x7FC00000,
-                      int(self.normal_nx_row()['payload'][8:16], 16)],
-                     24 | m.EXP_FLAG_OF | m.EXP_FLAG_NX | m.EXP_FLAG_UF
-                     | m.EXP_FLAG_INVALID),
-        ]
-        with tempfile.TemporaryDirectory() as temp:
-            loaded = m.load_cell_directed(self.write_table(rows, temp))
-        status, counters, row_results, lane_results = m.judge_directed(
-            loaded, 'expf', self.mpfr, self.precisions)
-        self.assertEqual(status, 'pass', (counters, row_results))
-        self.assertEqual(counters['lane_fail'], 0)
-        self.assertEqual(counters['flag_fail'], 0)
-        self.assertEqual(counters['errno_fail'], 0)
-        self.assertEqual(counters['unresolved'], 0)
-        self.assertEqual(counters['rows'], len(rows))
-        self.assertEqual(counters['lanes'], sum(int(row['n']) for row in rows))
-
     def test_judge_rejects_flag_errno_and_value_failures(self):
-        good = self.normal_nx_row()
+        rows = self.full_rows(1)
+        one = next(row for row in rows if row['tag'] == 'one')
         with tempfile.TemporaryDirectory() as temp:
-            loaded = m.load_cell_directed(self.write_table([good], temp))
+            loaded = self.load_rows([one], temp)
         for field, value, counter in (('flags', '24', 'flag_fail'),
                                       ('errno', '0', 'errno_fail')):
             row = dict(loaded[0])
             row[field] = int(value)
-            status, counters, _rows, _lanes = m.judge_directed(
+            status, counters, _rows, _lanes, _tiers = m.judge_directed(
                 [row], 'expf', self.mpfr, self.precisions)
             self.assertEqual(status, 'fail')
             self.assertGreater(counters[counter], 0)
         row = dict(loaded[0])
-        row['y_bits'] = [0x40000000]
-        status, counters, _rows, _lanes = m.judge_directed(
+        row['y_bits'] = [0x40000000] + row['y_bits'][1:]
+        status, counters, _rows, _lanes, tiers = m.judge_directed(
             [row], 'expf', self.mpfr, self.precisions)
-        self.assertEqual(status, 'fail')
-        self.assertGreater(counters['lane_fail'], 0)
+        self.assertEqual(status, 'pass')
+        self.assertEqual(counters['hard_fail'], 0)
+        self.assertGreater(tiers[1]['1.0']['fail'], 0)
 
     def test_load_rejects_old_or_malformed_tables(self):
-        good = self.normal_nx_row()
+        good = self.full_rows(1)[0]
         variants = {
             'preset': dict(good, preset='0'),
             'payload': dict(good, payload=good['payload'][:-2]),
@@ -1092,45 +1150,80 @@ class DirectedHardGateTests(unittest.TestCase):
                 m.load_cell_directed(path)
 
     def test_judge_rejects_incomplete_contract_table(self):
-        row = self.normal_nx_row()
+        rows = self.full_rows(1)[:-1]
         with tempfile.TemporaryDirectory() as temp:
-            loaded = m.load_cell_directed(self.write_table([row], temp))
+            loaded = self.load_rows(rows, temp)
         with self.assertRaises(ValueError):
-            m.judge_directed(loaded, 'expf', self.mpfr, self.precisions, lmuls=(8,))
+            m.judge_directed(loaded, 'expf', self.mpfr, self.precisions, lmuls=(1,))
 
     def test_judge_rejects_non_expf(self):
         with self.assertRaises(ValueError):
             m.judge_directed([], 'cosf', self.mpfr, self.precisions)
 
 
+class ExpfGroupsRequiredTests(unittest.TestCase):
+    def test_expf_cell_gate_refuses_not_checked_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = ['--cell-gate', 'lanes.csv.gz', '--complete', 'COMPLETE.csv',
+                    '--oracle-dir', temp, '--lmuls', '1', '--samples', '2',
+                    '--out-dir', str(Path(temp) / 'judge'), '--functions', 'expf']
+            stream = io.StringIO()
+            with contextlib.redirect_stderr(stream):
+                code = m.cell_main(base)
+            self.assertEqual(code, 1)
+            self.assertIn('requires --groups', stream.getvalue())
+
+
 class DirectedRecordParserTests(unittest.TestCase):
+    def payload(self, xs, ys):
+        return ''.join('%08x%08x' % (x, y) for x, y in zip(xs, ys))
+
     def test_parse_directed_roundtrip(self):
-        parts = ('RA_DIRECTED mixed_named 4 7 3 3 25 89 24 '
-                 '3f800000402df85442b172187f800000000000003f800000').split()
+        xs = [0x00000000, 0x00000000, 0x00000000, 0x00000000]
+        ys = [0x3F800000] * 4
+        parts = ('RA_DIRECTED pos_zero 1 0 4 4 24 89 24 ' + self.payload(xs, ys)).split()
         row = r.parse_directed(parts, 'expf')
-        self.assertEqual((row['lmul'], row['case_id'], row['n']), (4, 7, 3))
-        self.assertEqual(row['flags'], 25)
+        self.assertEqual((row['lmul'], row['case_id'], row['n']), (1, 0, 4))
+        self.assertEqual(row['flags'], 24)
         self.assertEqual(row['preset'], 24)
-        self.assertEqual(row['x_bits'], [0x3F800000, 0x42B17218, 0x00000000])
-        self.assertEqual(row['y_bits'], [0x402DF854, 0x7F800000, 0x3F800000])
+        self.assertEqual(row['x_bits'], xs)
+        self.assertEqual(row['y_bits'], ys)
+
+    def test_parse_directed_accepts_only_the_fixed_contract(self):
+        n, cases = r.directed_contract_cases(1)
+        for case_id, (tag, xs) in enumerate(cases):
+            ys = [0x3F800000] * n
+            parts = ('RA_DIRECTED %s 1 %d %d %d 24 89 24 %s'
+                     % (tag, case_id, n, n, self.payload(xs, ys))).split()
+            row = r.parse_directed(parts, 'expf')
+            self.assertEqual((row['tag'], row['case_id']), (tag, case_id))
 
     def test_parse_directed_rejects_bad_records(self):
-        base = 'RA_DIRECTED tag 1 0 1 1 24 89 24 000000002312d687'.split()
-        self.assertEqual(r.parse_directed(base, 'expf')['n'], 1)
-        for damage in ('payload', 'preset', 'fn', 'lmul'):
-            parts = list(base)
-            if damage == 'payload':
-                parts[-1] = parts[-1][:-2]
-            elif damage == 'preset':
-                parts[8] = '0'
-            elif damage == 'fn':
-                with self.assertRaises(ValueError):
-                    r.parse_directed(parts, 'cosf')
-                continue
-            elif damage == 'lmul':
-                parts[2] = '3'
-            with self.subTest(damage=damage), self.assertRaises(ValueError):
-                r.parse_directed(parts, 'expf')
+        n, cases = r.directed_contract_cases(1)
+        tag, xs = cases[0]
+        good = ('RA_DIRECTED %s 1 0 %d %d 24 89 24 %s'
+                % (tag, n, n, self.payload(xs, [0x3F800000] * n))).split()
+        self.assertEqual(r.parse_directed(good, 'expf')['n'], n)
+        one_index = next(i for i, (_tag, one_xs) in enumerate(cases)
+                         if one_xs[0] == 0x3F800000)
+        one_tag, one_xs = cases[one_index]
+        good_one = ('RA_DIRECTED %s 1 %d %d %d 24 89 24 %s'
+                    % (one_tag, one_index, n, n,
+                       self.payload(one_xs, [0x3F800000] * n))).split()
+        damages = {
+            'payload': lambda p: p[:-1] + [p[-1][:-1]],
+            'preset': lambda p: p[:8] + ['0'] + p[9:],
+            'lmul': lambda p: p[:2] + ['3'] + p[3:],
+            'n': lambda p: p[:4] + ['3'] + p[5:],
+            'tag': lambda p: p[:1] + ['bogus'] + p[2:],
+            'x_bits': lambda p: p[:9] + ['00000000' + p[9][8:]] + p[10:],
+        }
+        for name, damage in damages.items():
+            parts = good_one if name == 'x_bits' else good
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                r.parse_directed(damage(list(parts)), 'expf')
+        with self.assertRaises(ValueError):
+            r.parse_directed(good, 'cosf')
 
 
 class ExpfDirectedAnalyzerTests(unittest.TestCase):
@@ -1152,7 +1245,8 @@ class ExpfDirectedAnalyzerTests(unittest.TestCase):
                          % (lmul, kind, gid, n, emit, incoming, 0, payload))
             count += 1
             lanes += emit if kind == 'C' else 0
-        lines.append('RA_DIRECTED normal_nx 8 0 1 1 25 89 24 3f800000402df854')
+        payload = ''.join('%08x%08x' % (0, 0) for _ in range(32))
+        lines.append('RA_DIRECTED pos_zero 8 0 32 32 24 89 24 ' + payload)
         lines.append('RA_COMPLETE expf %d %d 0' % (count, lanes))
         return lines, corpus, sem
 
@@ -1174,10 +1268,11 @@ class ExpfDirectedAnalyzerTests(unittest.TestCase):
                     lmuls=(8,), directed_rows=directed)
         self.assertEqual(result[0], 16)
         self.assertEqual(len(directed), 1)
-        self.assertEqual(directed[0]['tag'], 'normal_nx')
+        self.assertEqual(directed[0]['tag'], 'pos_zero')
         self.assertEqual(directed[0]['lmul'], 8)
-        self.assertEqual(directed[0]['x_bits'], [0x3F800000])
-        self.assertEqual(directed[0]['y_bits'], [0x402DF854])
+        self.assertEqual(directed[0]['n'], 32)
+        self.assertEqual(directed[0]['x_bits'], [0] * 32)
+        self.assertEqual(directed[0]['y_bits'], [0] * 32)
 
 
 class ExpfHeaderHardGateTests(unittest.TestCase):

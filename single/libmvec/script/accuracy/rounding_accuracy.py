@@ -77,6 +77,36 @@ CELL_COVERAGE_FIELDS = ('function', 'interface', 'lmul', 'mask', 'segment',
 # expf 单格硬门的 directed 记录写独立 directed.csv，不进入 lanes.csv。
 DIRECTED_FIELDS = ('function', 'interface', 'lmul', 'tag', 'case_id', 'n',
                    'incoming_vl', 'flags', 'errno', 'preset', 'payload')
+# 与 tests/accuracy/rounding_accuracy.c 的 directed_named[] 严格一致的具名位型
+# 和顺序；这里只锁定 VLEN=128 的正式目标（每个 LMUL 的 n=4*lmul）。
+CELL_DIRECTED_NAMED = (
+ ('pos_zero', 0x00000000), ('neg_zero', 0x80000000),
+ ('pos_inf', 0x7f800000), ('neg_inf', 0xff800000),
+ ('qnan', 0x7fc00000), ('qnan_payload', 0x7fc00123), ('neg_qnan', 0xffc00001),
+ ('snan', 0x7f800001), ('snan_payload', 0x7f801234), ('neg_snan', 0xff800123),
+ ('one', 0x3f800000), ('neg_one', 0xbf800000),
+ ('min_subnormal', 0x00000001), ('neg_min_subnormal', 0x80000001),
+ ('max_subnormal', 0x007fffff), ('min_normal', 0x00800000),
+ ('normal_two', 0x40000000), ('neg_normal_two', 0xc0000000),
+ ('exp_below_overflow', 0x42b17217), ('exp_at_overflow', 0x42b17218),
+ ('exp_of_max', 0x7f7fffff),
+ ('exp_uf_low', 0xc2cff1b4), ('exp_uf_high', 0xc2d00000),
+ ('exp_min_normal_hi', 0xc2aeac4f), ('exp_min_normal_lo', 0xc2aeac50),
+ ('exp_uf_zero', 0xc2cff1b5),
+ ('exp_b0_region', 0x42b00000), ('exp_neg_b0_region', 0xc2b00000))
+CELL_DIRECTED_MIXED = ('mixed_named', 'mixed_named_reverse')
+
+
+def directed_contract_cases(lmul):
+ # case_id -> (tag, expected x bits); 具名 broadcast 后接正向/反向 mixed。
+ n = 4 * lmul
+ cases = [(tag, [bits] * n) for tag, bits in CELL_DIRECTED_NAMED]
+ count = len(CELL_DIRECTED_NAMED)
+ cases.append((CELL_DIRECTED_MIXED[0],
+               [CELL_DIRECTED_NAMED[i % count][1] for i in range(n)]))
+ cases.append((CELL_DIRECTED_MIXED[1],
+               [CELL_DIRECTED_NAMED[count - 1 - (i % count)][1] for i in range(n)]))
+ return n, cases
 ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
 BINARY_FUNCTIONS = ()
 FIXTURES = {
@@ -682,8 +712,13 @@ def parse_directed(parts, fn):
   lmul,case_id,n,incoming,flags,err,preset=map(int,parts[2:9])
  except ValueError:
   raise ValueError('目标 directed 整数字段非法') from None
- if lmul not in CELL_LMULS or case_id < 0 or not 0 < n <= 512 or incoming != n:
-  raise ValueError('目标 directed 的 LMUL/序号/长度/输入 VL 非法')
+ if lmul not in CELL_LMULS:
+  raise ValueError('目标 directed 的 LMUL 非法')
+ want_n, contract = directed_contract_cases(lmul)
+ if n != want_n or incoming != want_n:
+  raise ValueError(f'目标 directed 的 n/incoming_vl 必须等于 4*LMUL={want_n}')
+ if not 0 <= case_id < len(contract):
+  raise ValueError('目标 directed 的 case_id 越界')
  # 固定 RNE 与 sticky NV|DZ 预设的版本标识；改档必须同时改判真值器。
  if not 0 <= flags <= 31 or not 0 <= preset <= 31 or preset != 24:
   raise ValueError('目标 directed flags/preset 非法或不是 NV|DZ 预设')
@@ -694,6 +729,11 @@ def parse_directed(parts, fn):
  for i in range(n):
   xs.append(int(payload[i*2*digits:(i*2+1)*digits],16))
   ys.append(int(payload[(i*2+1)*digits:(i*2+2)*digits],16))
+ want_tag, want_x = contract[case_id]
+ if tag != want_tag:
+  raise ValueError(f'目标 directed case_id={case_id} 的 tag 应为 {want_tag}，实际 {tag}')
+ if xs != want_x:
+  raise ValueError(f'目标 directed case_id={case_id} 的输入位型/顺序偏离 ra_expf_directed 契约')
  return dict(function=fn,interface='Nx',lmul=lmul,tag=tag,case_id=case_id,n=n,
              incoming_vl=incoming,flags=flags,errno=err,preset=preset,payload=payload,
              x_bits=xs,y_bits=ys)

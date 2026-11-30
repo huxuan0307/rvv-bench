@@ -1366,15 +1366,47 @@ CELL_DIRECTED_FIELDS = ("function", "interface", "lmul", "tag", "case_id", "n",
                         "incoming_vl", "flags", "errno", "preset", "payload")
 CELL_DIRECTED_PRESET = 24
 CELL_DIRECTED_ERRNO = 89
-# 每个启用 LMUL 必须出现的 directed 组：25 个具名输入 + 正向/反向 mixed。
-CELL_DIRECTED_CASES = 25
+# 与 tests/accuracy/rounding_accuracy.c 的 directed_named[] 严格一致的具名位型
+# 和顺序；正式目标是 VLEN=128，因此每个 LMUL 的 n=4*lmul。
+CELL_DIRECTED_NAMED = (
+    ("pos_zero", 0x00000000), ("neg_zero", 0x80000000),
+    ("pos_inf", 0x7F800000), ("neg_inf", 0xFF800000),
+    ("qnan", 0x7FC00000), ("qnan_payload", 0x7FC00123), ("neg_qnan", 0xFFC00001),
+    ("snan", 0x7F800001), ("snan_payload", 0x7F801234), ("neg_snan", 0xFF800123),
+    ("one", 0x3F800000), ("neg_one", 0xBF800000),
+    ("min_subnormal", 0x00000001), ("neg_min_subnormal", 0x80000001),
+    ("max_subnormal", 0x007FFFFF), ("min_normal", 0x00800000),
+    ("normal_two", 0x40000000), ("neg_normal_two", 0xC0000000),
+    ("exp_below_overflow", 0x42B17217), ("exp_at_overflow", 0x42B17218),
+    ("exp_of_max", 0x7F7FFFFF),
+    ("exp_uf_low", 0xC2CFF1B4), ("exp_uf_high", 0xC2D00000),
+    ("exp_min_normal_hi", 0xC2AEAC4F), ("exp_min_normal_lo", 0xC2AEAC50),
+    ("exp_uf_zero", 0xC2CFF1B5),
+    ("exp_b0_region", 0x42B00000), ("exp_neg_b0_region", 0xC2B00000))
 CELL_DIRECTED_MIXED = ("mixed_named", "mixed_named_reverse")
+
+
+def directed_contract_cases(lmul):
+    """case_id -> (tag, expected x bits) fixed by ra_expf_directed."""
+    n = 4 * lmul
+    cases = [(tag, [bits] * n) for tag, bits in CELL_DIRECTED_NAMED]
+    count = len(CELL_DIRECTED_NAMED)
+    cases.append((CELL_DIRECTED_MIXED[0],
+                  [CELL_DIRECTED_NAMED[i % count][1] for i in range(n)]))
+    cases.append((CELL_DIRECTED_MIXED[1],
+                  [CELL_DIRECTED_NAMED[count - 1 - (i % count)][1] for i in range(n)]))
+    return n, cases
 CELL_GROUP_FIELDS = ("function", "interface", "lmul", "frm", "kind", "group_id", "n",
                      "emitted", "incoming_vl", "frm_after", "flags", "errno")
+CELL_DIRECTED_SUMMARY_FIELDS = (
+    "directed_pass_1_0", "directed_fail_1_0", "directed_unresolved_1_0",
+    "directed_ulp_1_0",
+    "directed_pass_3_5", "directed_fail_3_5", "directed_unresolved_3_5",
+    "directed_ulp_3_5")
 CELL_SUMMARY_FIELDS = ("function", "interface", "lmul", "mask", "samples", "active",
                        "inactive", "state", "pass_1_0", "fail_1_0", "unresolved_1_0",
                        "ulp_1_0", "pass_3_5", "fail_3_5", "unresolved_3_5", "ulp_3_5",
-                       "verdict")
+                       "verdict") + CELL_DIRECTED_SUMMARY_FIELDS
 
 
 def _c_array(text, name, count):
@@ -1891,11 +1923,14 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
 def judge_directed(rows, function, mpfr, precisions, lmuls=None):
     """Judge the expf directed hard gate.
 
-    Expected fflags = preset NV|DZ ORed with every lane's exact expf class; the
-    preset sticky bits and errno=89 must survive unchanged.  Values are judged
-    with the same two true-ULP thresholds as the cell corpus.  Aggregated
-    per-call flags can only prove the union of the lane classes, not per-lane
-    attribution, which is the documented limit of one vector call.
+    Two independent decisions are kept apart:
+    * structural state: preset NV|DZ preserved, errno=89 preserved, exact
+      expected flag union, and special-value/semantic behaviour (NaN, Inf,
+      zero, sign).  Any failure here is a hard gate failure.
+    * numeric accuracy: each true-ULP tier (1.0 and 3.5) is counted and
+      bounded separately; a 1.0 failure must never be reported as a 3.5
+      failure or as a state failure.  Tier results are merged into the
+      per-cell summary by the caller.
     """
     if function != "expf":
         raise ValueError("directed hard gate only supports expf")
@@ -1906,79 +1941,116 @@ def judge_directed(rows, function, mpfr, precisions, lmuls=None):
             by_lmul.setdefault(row["lmul"], []).append(row)
         if set(by_lmul) != expected_lmuls:
             raise ValueError("directed.csv LMUL coverage does not match --lmuls")
-        expected_cases = list(range(CELL_DIRECTED_CASES + len(CELL_DIRECTED_MIXED)))
         for lmul, group in by_lmul.items():
-            if len(group) != len(expected_cases):
+            n, cases = directed_contract_cases(lmul)
+            if len(group) != len(cases):
                 raise ValueError(f"directed.csv m{lmul}: incomplete case set")
-            if sorted(row["case_id"] for row in group) != expected_cases:
+            if {row["case_id"] for row in group} != set(range(len(cases))):
                 raise ValueError(f"directed.csv m{lmul}: case ids are not the contract set")
-            tags = [row["tag"] for row in group]
-            if len(set(tags)) != len(tags):
-                raise ValueError(f"directed.csv m{lmul}: duplicate tag")
-    counters = dict(rows=0, lanes=0, lane_fail=0, flag_fail=0, errno_fail=0,
-                    preset_fail=0, unresolved=0)
+            for row in group:
+                want_tag, want_x = cases[row["case_id"]]
+                if row["tag"] != want_tag:
+                    raise ValueError(f"directed.csv m{lmul}/case {row['case_id']}: "
+                                     f"tag must be {want_tag}")
+                if row["n"] != n or row["incoming_vl"] != n:
+                    raise ValueError(f"directed.csv m{lmul}: n/incoming_vl must be {n}")
+                if row["x_bits"] != want_x:
+                    raise ValueError(f"directed.csv m{lmul}/{want_tag}: input pattern "
+                                     "or broadcast/mixed order deviates from the contract")
+    counters = dict(rows=0, lanes=0, hard_fail=0, errno_fail=0, preset_fail=0,
+                    flag_fail=0, flag_unresolved=0, semantic_fail=0,
+                    semantic_unresolved=0)
+    tier_stats = {}
     row_results, lane_results = [], []
+    tier_names = CELL_THRESHOLD_NAMES
     for row in rows:
         counters["rows"] += 1
-        want = CELL_DIRECTED_PRESET
-        row_fail = row_unresolved = False
+        lmul = row["lmul"]
+        stats = tier_stats.setdefault(
+            lmul, {name: dict(pass_=0, fail=0, unresolved=0, max_ulp=None)
+                   for name in tier_names})
+        row_hard = False
         row_reason = ""
         if row["preset"] != CELL_DIRECTED_PRESET:
             counters["preset_fail"] += 1
-            row_fail = True
+            counters["hard_fail"] += 1
+            row_hard = True
             row_reason = "preset_not_NV|DZ"
         if row["errno"] != CELL_DIRECTED_ERRNO:
             counters["errno_fail"] += 1
-            row_fail = True
+            counters["hard_fail"] += 1
+            row_hard = True
             row_reason = row_reason or "errno_not_preserved"
+        expected_flags = CELL_DIRECTED_PRESET
+        flag_unresolved = False
         for lane, (x, y) in enumerate(zip(row["x_bits"], row["y_bits"])):
             counters["lanes"] += 1
             required = _expf_required_flags(mpfr, x, precisions)
             if required is None:
-                counters["unresolved"] += 1
-                row_unresolved = True
-                lane_results.append(dict(case=row["tag"], lmul=row["lmul"],
+                counters["flag_unresolved"] += 1
+                flag_unresolved = True
+                for name in tier_names:
+                    stats[name]["unresolved"] += 1
+                lane_results.append(dict(case=row["tag"], lmul=lmul,
                                          case_id=row["case_id"], lane=lane,
                                          x_bits=f"{x:08x}", y_bits=f"{y:08x}",
-                                         verdict="unresolved", reason="flag_class_unresolved"))
+                                         semantic="unresolved", numeric_1_0="unresolved",
+                                         numeric_3_5="unresolved",
+                                         verdict="unresolved",
+                                         reason="flag_class_unresolved"))
                 continue
-            want |= required
+            expected_flags |= required
             cert = certify_cell(mpfr, function, x, y, precisions)
-            ok = cert["verdict_1_0"] == "pass" and cert["verdict_3_5"] == "pass"
-            if ok:
-                verdict, reason = "pass", ""
-            elif cert["verdict_1_0"] == "unresolved" or cert["verdict_3_5"] == "unresolved":
-                verdict, reason = "unresolved", cert["reason"] or "value_unresolved"
-            else:
-                verdict, reason = "fail", cert["reason"] or "value"
-            if verdict == "fail":
-                counters["lane_fail"] += 1
-                row_fail = True
-                row_reason = row_reason or reason
-            if verdict == "unresolved":
-                row_unresolved = True
-            lane_results.append(dict(case=row["tag"], lmul=row["lmul"],
+            semantic = cert["semantic"]
+            if semantic == "fail":
+                counters["semantic_fail"] += 1
+                counters["hard_fail"] += 1
+                row_hard = True
+                row_reason = row_reason or (cert["reason"] or "special_value_semantics")
+            elif semantic == "unresolved":
+                counters["semantic_unresolved"] += 1
+            for name in tier_names:
+                key = name.replace(".", "_")
+                verdict = cert["verdict_" + key]
+                bucket = stats[name]
+                if verdict == "pass":
+                    bucket["pass_"] += 1
+                elif verdict == "fail":
+                    bucket["fail"] += 1
+                else:
+                    bucket["unresolved"] += 1
+                if cert["upper"] is not None:
+                    value = float(cert["upper"])
+                    if bucket["max_ulp"] is None or value > bucket["max_ulp"]:
+                        bucket["max_ulp"] = value
+            lane_results.append(dict(case=row["tag"], lmul=lmul,
                                      case_id=row["case_id"], lane=lane,
                                      x_bits=f"{x:08x}", y_bits=f"{y:08x}",
-                                     verdict=verdict, reason=reason))
-        if not row_unresolved and row["flags"] != want:
+                                     semantic=semantic,
+                                     numeric_1_0=cert["verdict_1_0"],
+                                     numeric_3_5=cert["verdict_3_5"],
+                                     verdict="fail" if semantic == "fail" else
+                                             "unresolved" if semantic == "unresolved" else "pass",
+                                     reason=cert["reason"] or ""))
+        if not flag_unresolved and row["flags"] != expected_flags:
             counters["flag_fail"] += 1
-            row_fail = True
+            counters["hard_fail"] += 1
+            row_hard = True
             row_reason = row_reason or "flags_not_preset_or_required"
-        verdict = "fail" if row_fail else "unresolved" if row_unresolved else "pass"
-        row_results.append(dict(tag=row["tag"], lmul=row["lmul"],
-                                case_id=row["case_id"], n=row["n"],
-                                incoming_vl=row["incoming_vl"], flags=row["flags"],
-                                errno=row["errno"], preset=row["preset"],
-                                expected_flags="" if row_unresolved else want,
+        verdict = "fail" if row_hard else "pass"
+        row_results.append(dict(tag=row["tag"], lmul=lmul, case_id=row["case_id"],
+                                n=row["n"], incoming_vl=row["incoming_vl"],
+                                flags=row["flags"], errno=row["errno"],
+                                preset=row["preset"],
+                                expected_flags="" if flag_unresolved else expected_flags,
                                 verdict=verdict, reason=row_reason))
-    if counters["lane_fail"] or counters["flag_fail"] or counters["errno_fail"] or counters["preset_fail"]:
+    if counters["hard_fail"]:
         status = "fail"
-    elif counters["unresolved"]:
+    elif counters["flag_unresolved"] or counters["semantic_unresolved"]:
         status = "unresolved"
     else:
         status = "pass"
-    return status, counters, row_results, lane_results
+    return status, counters, row_results, lane_results, tier_stats
 
 
 def parse_cell_identity(text):
@@ -2033,6 +2105,8 @@ def cell_gate(corpus, semantics, lanes, function, interfaces, lmuls, samples,
             cell = {"function": function, "interface": interface, "lmul": str(lmul),
                     "mask": CELL_MASK, "samples": counters["samples"],
                     "active": counters["active"], "inactive": counters["inactive"]}
+            for field in CELL_DIRECTED_SUMMARY_FIELDS:
+                cell[field] = "0.000000" if field.startswith("directed_ulp_") else 0
             for name in CELL_THRESHOLD_NAMES:
                 key = name.replace(".", "_")
                 cell["pass_" + key] = verdicts[name]["pass"]
@@ -2058,7 +2132,9 @@ def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
         writer.writerow(CELL_SUMMARY_FIELDS)
         for row in summary:
-            writer.writerow([row[field] for field in CELL_SUMMARY_FIELDS])
+            writer.writerow([row[field] if field in row else
+                             ("0.000000" if field.startswith("directed_ulp_") else 0)
+                             for field in CELL_SUMMARY_FIELDS])
     archive = complete["archive_sha256"]
     if identity is None:
         # Historical default: the archive hash doubled as the second segment.
@@ -2091,6 +2167,40 @@ def cell_evidence(directory, summary, complete, lane_sha, source, refmodel, dram
         lines.append(f"{digest_file(directory / name)}  {name}")
     (directory / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return first_line
+
+
+def merge_directed_summary(summary, tier_stats):
+    """Merge directed math tiers into the matching per-LMUL summary row.
+
+    The 1.0 and 3.5 tiers are counted independently: a 1.0 miss does not
+    become a 3.5 miss, and neither is turned into a structural state failure.
+    Structural/errno/sticky/special-value failures remain in directed_status.
+    """
+    for cell in summary:
+        lmul = int(cell["lmul"])
+        stats = tier_stats.get(lmul)
+        if stats is None:
+            raise ValueError(f"directed.csv has no rows for m{lmul}")
+        for name in CELL_THRESHOLD_NAMES:
+            key = name.replace(".", "_")
+            bucket = stats[name]
+            cell["directed_pass_" + key] = bucket["pass_"]
+            cell["directed_fail_" + key] = bucket["fail"]
+            cell["directed_unresolved_" + key] = bucket["unresolved"]
+            cell["directed_ulp_" + key] = (f"{bucket['max_ulp']:.6f}"
+                                           if bucket["max_ulp"] is not None else "0.000000")
+        def count(field):
+            value = cell.get(field, 0)
+            return int(value) if value not in ("", None) else 0
+
+        tier_fail = any(count("fail_" + name.replace(".", "_"))
+                        or count("directed_fail_" + name.replace(".", "_"))
+                        for name in CELL_THRESHOLD_NAMES)
+        tier_unresolved = any(count("unresolved_" + name.replace(".", "_"))
+                              or count("directed_unresolved_" + name.replace(".", "_"))
+                              for name in CELL_THRESHOLD_NAMES)
+        cell["verdict"] = "fail" if tier_fail else "unresolved" if tier_unresolved else "pass"
+    return summary
 
 
 def cell_main(argv):
@@ -2152,6 +2262,9 @@ def cell_main(argv):
         if len(functions) != 1:
             raise ValueError("the cell gate judges one function per run")
         function = functions[0]
+        if function == "expf" and not args.groups:
+            raise ValueError("expf cell gate requires --groups; a not_checked capture "
+                             "cannot provide the formal state verdict")
         interfaces = parse_selection(args.interfaces, ("Nx",), "interfaces")
         lmuls = tuple(int(value) for value in args.lmuls.split(","))
         if not lmuls or any(lmul not in (1, 2, 4, 8) for lmul in lmuls):
@@ -2227,6 +2340,9 @@ def cell_main(argv):
                     "" if row["upper"] is None else f"{float(row['upper']):.6f}",
                     row["precision"], row["numeric_1_0"], row["numeric_3_5"],
                     row["semantic"], row["verdict_1_0"], row["verdict_3_5"], row["reason"]])
+        if function == "expf" and state is None:
+            raise ValueError("expf cell gate requires --groups; a not_checked capture "
+                             "cannot provide the formal state verdict")
         state_status = "not_checked"
         if state is not None:
             # frm restoration, errno and the per-class flag contract are gated;
@@ -2245,13 +2361,14 @@ def cell_main(argv):
         directed_status = "not_checked"
         directed_counts = None
         if directed is not None:
-            directed_status, directed_counts, directed_rows, directed_lanes = judge_directed(
+            directed_status, directed_counts, directed_rows, directed_lanes, directed_tiers = judge_directed(
                 directed, function, mpfr, precisions, lmuls=lmuls)
             with (args.out_dir / "directed-check.tsv").open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
                 writer.writerow(("check", "count"))
-                for key in ("rows", "lanes", "lane_fail", "flag_fail", "errno_fail",
-                            "preset_fail", "unresolved"):
+                for key in ("rows", "lanes", "hard_fail", "semantic_fail",
+                            "semantic_unresolved", "flag_fail", "flag_unresolved",
+                            "errno_fail", "preset_fail"):
                     writer.writerow((key, directed_counts[key]))
                 writer.writerow(("status", directed_status))
             fields = ("tag", "lmul", "case_id", "n", "incoming_vl", "flags", "errno",
@@ -2262,12 +2379,14 @@ def cell_main(argv):
                 for row in directed_rows:
                     writer.writerow({field: row[field] for field in fields})
             fields = ("case", "lmul", "case_id", "lane", "x_bits", "y_bits",
-                      "verdict", "reason")
+                      "semantic", "numeric_1_0", "numeric_3_5", "verdict", "reason")
             with (args.out_dir / "directed-per-lane.csv").open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
                 writer.writeheader()
                 for row in directed_lanes:
                     writer.writerow({field: row[field] for field in fields})
+        if directed is not None:
+            merge_directed_summary(summary, directed_tiers)
         for row in summary:
             row["state"] = state_status
         with (args.out_dir / "summary.tsv").open("w", newline="", encoding="utf-8") as stream:
@@ -2283,10 +2402,11 @@ def cell_main(argv):
         if directed_counts is not None:
             narrative += (f" directed_rows={directed_counts['rows']}"
                           f" directed_lanes={directed_counts['lanes']}"
+                          f" hard_fail={directed_counts['hard_fail']}"
+                          f" semantic_fail={directed_counts['semantic_fail']}"
                           f" flag_fail={directed_counts['flag_fail']}"
-                          f" lane_fail={directed_counts['lane_fail']}"
                           f" errno_fail={directed_counts['errno_fail']}"
-                          f" unresolved={directed_counts['unresolved']}")
+                          f" unresolved={directed_counts['flag_unresolved'] + directed_counts['semantic_unresolved']}")
         if state is not None and state["vl_contract"]:
             narrative += (f" vl_contract={state['vl_contract']}"
                           f" (vl=0 probes raise: the Nx entries select VLMAX internally;"

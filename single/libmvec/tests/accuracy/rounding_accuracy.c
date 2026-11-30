@@ -192,7 +192,10 @@ typedef struct{const char *tag;bits_t bits;}directed_named_t;
 /* The tag names only identify the input; the expected fflags come from the
    MPFR truth class (_expf_required_flags), never from the tag spelling.  The
    0x42b17217/0x42b17218 pair straddles the overflow threshold: the former must
-   still be finite NX and the latter OF|NX, both decided by the verifier. */
+   still be finite NX and the latter OF|NX, both decided by the verifier.  The
+   0xc2aeac4f/0xc2aeac50 pair straddles the smallest-normal output boundary
+   (0x00800026 vs 0x007fffe6), and 0xc2cff1b4/0xc2cff1b5 straddles the final
+   underflow step to zero (0x00000001 vs 0x00000000). */
 static const directed_named_t directed_named[]={
  {"pos_zero",UINT32_C(0x00000000)},{"neg_zero",UINT32_C(0x80000000)},
  {"pos_inf",UINT32_C(0x7f800000)},{"neg_inf",UINT32_C(0xff800000)},
@@ -204,6 +207,8 @@ static const directed_named_t directed_named[]={
  {"normal_two",UINT32_C(0x40000000)},{"neg_normal_two",UINT32_C(0xc0000000)},
  {"exp_below_overflow",UINT32_C(0x42b17217)},{"exp_at_overflow",UINT32_C(0x42b17218)},{"exp_of_max",UINT32_C(0x7f7fffff)},
  {"exp_uf_low",UINT32_C(0xc2cff1b4)},{"exp_uf_high",UINT32_C(0xc2d00000)},
+ {"exp_min_normal_hi",UINT32_C(0xc2aeac4f)},{"exp_min_normal_lo",UINT32_C(0xc2aeac50)},
+ {"exp_uf_zero",UINT32_C(0xc2cff1b5)},
  {"exp_b0_region",UINT32_C(0x42b00000)},{"exp_neg_b0_region",UINT32_C(0xc2b00000)}};
 #define DIRECTED_NAMED_COUNT (sizeof directed_named/sizeof *directed_named)
 static void directed_call(unsigned m,size_t n,const bits_t *xs,unsigned id,const char *tag){
