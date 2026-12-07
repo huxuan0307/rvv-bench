@@ -200,6 +200,32 @@ POSSIBILITY OF SUCH DAMAGE.
   - `cosf/highway-cosf_m8.c` — SPDX: `Apache-2.0 AND BSD-3-Clause` — 上游 `hwy/contrib/math/math-inl.h`（LMUL8 格，`_ZGV8Nxv_cosf`）。
   - `common/highway/highway-cosf-tables.c` — SPDX: `Apache-2.0 AND BSD-3-Clause` — 本目录自写纯数据（`floor(2/pi * 2^320)` 的 5 limb 表，符号 `highway_cosf_two_over_pi`）。
 - 迁移范围：常量、范围约简、多项式与象限符号按上游取值与运算顺序保留（常量以精确 hex 字面量书写，与上游十进制字面量逐位相同）；新增的部分是本目录自写、同样按 Apache-2.0/BSD-3-Clause 提供的：(1) `|x| >= 39000` 的 Payne–Hanek 全域缩程与 `2/pi` 320 bit 定长表；(2) ±0、subnormal、Inf、NaN 的语义（上游未定义）；(3) 全域/特殊值 lane 走整寄存器标量分发的入口策略与 RNE frm 约定。
+- musl `log.c` 归属：本来源的 Log 归约来自 Highway 对 musl `src/math/log.c` 的移植（上游 `hwy/contrib/math/math-inl.h:1241` 注记），musl 部分版权为 Copyright (C) 2005-2020 Rich Felker, et al.，按 MIT 许可使用。交付头 `header/highway-logf.h` 已逐字保留该版权与 MIT 许可声明；本节登记同一归属与全文，供本目录整体许可审查：
+
+```text
+musl src/math/log.c, Copyright (C) 2005-2020 Rich Felker, et al.
+MIT License (https://spdx.org/licenses/MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 
 ### Apache License 2.0（全文，highway 来源适用）
 
