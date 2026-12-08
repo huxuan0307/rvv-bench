@@ -1343,7 +1343,7 @@ CELL_CORPUS = {
     # Frozen logf unit corpus: same unit-header count and 2-ULP reference
     # tolerance as the expf fixture.
     "logf": ("logf-unit.h", 100608,
-             "83f24f3f6b2458961d01851f691a22d4a1eb85b52a0d64e2af00e78f9fa41325"),
+             "a4d24848f4f0b528873a012b62f93e3b9100ac5f0b58e67d8716191c8539cd04"),
 }
 # Frozen array names of the x/reference bit columns (the expf/logf unit corpora
 # use the legacy unit_input/unit_reference names).

@@ -156,7 +156,7 @@ class RegistrationTests(unittest.TestCase):
         # a 2-ULP frozen reference tolerance, but its own header and SHA256.
         self.assertEqual(r.FIXTURES['logf'][:3], (LOGF_UNIT_HEADER, 100608, 2))
         self.assertEqual(r.FIXTURES['logf'][3],
-                         '83f24f3f6b2458961d01851f691a22d4a1eb85b52a0d64e2af00e78f9fa41325')
+                         'a4d24848f4f0b528873a012b62f93e3b9100ac5f0b58e67d8716191c8539cd04')
         self.assertEqual(m.CELL_CORPUS['logf'][:2], (LOGF_UNIT_HEADER, 100608))
         self.assertEqual(r.FIXTURES['logf'][3], m.CELL_CORPUS['logf'][2])
         self.assertEqual(r.CELL_SPEC['logf']['count'], 'UNIT_COUNT')

@@ -128,7 +128,7 @@ FIXTURES = {
  'expf': ('expf-unit.h',100608,2,'d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106'),
  # Frozen logf unit corpus: same unit-header contract and 2-ULP reference
  # tolerance as the expf fixture.
- 'logf': ('logf-unit.h',100608,2,'83f24f3f6b2458961d01851f691a22d4a1eb85b52a0d64e2af00e78f9fa41325')}
+ 'logf': ('logf-unit.h',100608,2,'a4d24848f4f0b528873a012b62f93e3b9100ac5f0b58e67d8716191c8539cd04')}
 LENGTHS = (1,2,3,4,5,7,8,9,15,16,17,31,65,129,257)
 MAX_INSTR = 1_000_000_000
 NEMU_NUMBER = r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)'
