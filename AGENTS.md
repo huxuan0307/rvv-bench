@@ -36,7 +36,7 @@ python3 -B single/libmvec/script/generate_upstream_corpus.py \
 - **性能入口（已走通）**：把生成头按 `--data-dir` 所需的 `<function>.h` 布局放进性能数据目录，交给 `iterate_throughput.py` 或 `latency/iterate_paired.py`；配对延迟需要时还可提供 `--header-sha-file`。这条路径不改注册表。
 - **精度入口（需显式登记）**：`rounding_accuracy.py` 读取注册表中的 `fixture.header`、`count`、`count_macro`、`x_array`、`ref_array`、`sha256`，以及可选的 `manifest`、`semantics`；生成器的 `<id>/<name>.h` 不会自动成为这些 fixture。接入新语料必须在专门提交中登记真实 count/sha、兼容头和 manifest/semantics，再跑 NEMU + MPFR cell gate。若只为一次性验证做临时兼容，必须在任务记录中说明并在验证后恢复，不能提交这种临时改动。
 - 生成器输出的 glibc `replay` 语料只覆盖源文件中的输入点（当前 cosf/logf 为 normal 值）；零、次正规、inf、NaN、flags/errno 等特殊语义仍由单独的 semantics/directed 检查覆盖，不能把“replay 全过”说成“所有特殊值全过”。
-- 当前端到端验证范围是 `cosf`、`logf` 的 **`glibc` 来源变体**，f32 4096 点，LMUL 1/2/4/8；`algo-migration` 中 `cosf` 还有 8 个来源、`logf` 还有 10 个来源未构建未测量。其它来源、其它函数或 f64 要走同一条构建/测量流程重新验证，不能仅凭生成器支持就宣称已验收。
+- 当前端到端（全量精度或性能）验证范围仍只覆盖 `cosf`、`logf` 的 **`glibc` 来源变体**，f32 4096 点，LMUL 1/2/4/8；`algo-migration` 中 `cosf` 另外 8 个、`logf` 另外 10 个来源已完成“构建 + NEMU 全量 4096 点运行”流程验证，但没有全量精度门限或性能数据。其它来源、其它函数或 f64 要走同一条构建/测量流程重新验证，不能仅凭生成器支持就宣称已验收。
 
 ### 再生成策略
 
