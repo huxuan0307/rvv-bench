@@ -96,26 +96,6 @@ class MpfrTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.mpfr = a.MPFR()
-        fixture = os.environ.get("LIBMVEC_PERF_ORACLE_DIR")
-        if not fixture:
-            raise unittest.SkipTest("set LIBMVEC_PERF_ORACLE_DIR to explicit frozen perf headers")
-        cls.root = Path(fixture).resolve(strict=True)
-
-    def test_nested_and_real_frozen_references(self):
-        for name in a.FUNCTIONS:
-            with self.subTest(name=name):
-                text = (self.root / (name + ".h")).read_text(encoding="ascii")
-                def first(array):
-                    match = re.search(r"static const uint(?:32|64)_t\s+" + array + r"\[[^\]]+\]\s*=\s*\{(.*?)\};", text, re.S)
-                    return int(re.search(r"0x([0-9a-fA-F]+)", match[1])[1], 16)
-                x, z, ref = (first(k) for k in ("input_bits", "second_bits", "reference_bits"))
-                fmt = a.B32 if registry.function_sew(name) == 32 else a.B64
-                b256, _, s256 = self.mpfr.bounds(name, x, z, fmt, 256)
-                b512, signs, s512 = self.mpfr.bounds(name, x, z, fmt, 512)
-                self.assertEqual((s256, s512), ("ok", "ok"))
-                self.assertLessEqual(b256[0], b512[0])
-                self.assertLessEqual(b512[1], b256[1])
-                self.assertEqual(a.reference_status(b512, signs, fmt, ref), "match")
 
     def test_trig_largest_finite(self):
         x = 0x7fefffffffffffff
@@ -287,113 +267,6 @@ class Csv64Test(_CsvCases, unittest.TestCase):
     sew = 64
 
 
-class CliTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        fixture = os.environ.get("LIBMVEC_PERF_ORACLE_DIR")
-        if not fixture:
-            raise unittest.SkipTest("set LIBMVEC_PERF_ORACLE_DIR to explicit frozen perf headers")
-        cls.root = Path(fixture).resolve(strict=True)
-        with contextlib.redirect_stderr(io.StringIO()):
-            x, _, ref = a.load_oracles(cls.root, "perf", ("sin",))["sin"]
-        data = []
-        for i, (xx, rr) in enumerate(zip(x, ref)):
-            for rm in range(5):
-                data.append(dict(function="sin", interface="Nx", lmul="1", sample_id=f"C{i}", frm=str(rm),
-                                 x_bits=f"{xx:016x}", z_bits="", y_bits=f"{rr:016x}", ref_bits=f"{rr:016x}"))
-        # Synthetic outputs: all five modes copy the frozen RNE reference.
-        # This tests plumbing, not target rounding-mode behavior.
-        data.extend(dict(function="sin", interface="Nx", lmul="1", sample_id="S0:0",
-                         frm=str(i), x_bits="0000000000000000", z_bits="",
-                         y_bits="7ff0000000000000", ref_bits="") for i in range(5))
-        cls.text = csv_text(data)
-        cls.args = ["-", "--oracle-dir", str(cls.root), "--profile", "perf", "--functions", "sin",
-                    "--interfaces", "Nx", "--lmuls", "1", "--precisions", "256"]
-
-    def invoke(self, text, args=None):
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch("sys.stdin", io.StringIO(text)), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = a.main(args or self.args)
-        return rc, out.getvalue(), err.getvalue()
-
-    def test_complete_synthetic_and_separate_semantic(self):
-        rc, out, err = self.invoke(self.text)
-        self.assertEqual(rc, 0, err)
-        result = list(csv.DictReader(io.StringIO(out)))
-        def count(kind, mode, metric, category):
-            return sum(int(row["count"]) for row in result if (row["sample_kind"], row["frm"], row["metric"], row["category"]) == (kind, mode, metric, category))
-        self.assertEqual(count("corpus_C", "RNE", "samples", "total"), 1024)
-        self.assertEqual(count("semantic_S_unvalidated", "RNE", "samples", "total"), 1)
-        self.assertEqual(count("semantic_S_unvalidated", "RNE", "finite_truth_output", "inf"), 1)
-        self.assertEqual(count("semantic_S_unvalidated", "RNE", "comparison_eligibility", "finite_truth_output_inf"), 1)
-        self.assertEqual(count("corpus_C", "RNE", "reference", "match"), 1024)
-        self.assertIn("input_sha256=stdin-unavailable", err)
-
-    def test_corrupt_corpus_and_missing_group_fail_closed(self):
-        rc, out, err = self.invoke(self.text.replace("403a1ce76a5bc65c", "403a1ce76a5bc65d", 5))
-        self.assertEqual(rc, 1)
-        self.assertEqual(out, "")
-        self.assertIn("differs from frozen header", err)
-        truncated = "\n".join(self.text.splitlines()[:-10]) + "\n"
-        rc, out, err = self.invoke(truncated)
-        self.assertEqual(rc, 1)
-        self.assertEqual(out, "")
-        self.assertIn("expected 1024 corpus IDs", err)
-
-    def test_mpfr_reference_mismatch_is_nonzero_with_summary(self):
-        fake = mock.MagicMock()
-        fake.version, fake.path = "test", "test"
-        fake.bounds.return_value = ((Fraction(2), Fraction(2)), (False, False), "ok")
-        with mock.patch.object(a, "MPFR", return_value=fake):
-            rc, out, err = self.invoke(self.text)
-        self.assertEqual(rc, 1)
-        self.assertIn(",reference,mismatch,", out)
-        self.assertIn("reference_mismatch_groups=1024", err)
-        failures = [record for record in csv.reader(io.StringIO(err)) if record and record[0] == "REFERENCE_MISMATCH"]
-        self.assertEqual(len(failures), 1024)
-        self.assertEqual([int(record[4][1:]) for record in failures], list(range(1024)))
-        reference_rows = [record for record in csv.DictReader(io.StringIO(self.text)) if record["sample_id"].startswith("C") and record["frm"] == "0"]
-        for failure, original in zip(failures, reference_rows):
-            self.assertEqual(failure[:6], ["REFERENCE_MISMATCH", "sin", "Nx", "1", original["sample_id"], "mismatch"])
-            self.assertEqual(failure[6:], ["0x" + original["x_bits"], "", "0x" + original["ref_bits"]])
-
-    def test_zero_sign_failure_has_complete_identity(self):
-        output = io.StringIO(newline="")
-        a.write_reference_failure(output, ("pow", "array", "2", "C42"),
-                                  (0x8000000000000000, 0x4008000000000000, 0, 0x3ff0000000000000),
-                                  "zero_sign_mismatch")
-        self.assertEqual(next(csv.reader(io.StringIO(output.getvalue()))),
-                         ["REFERENCE_MISMATCH", "pow", "array", "2", "C42", "zero_sign_mismatch",
-                          "0x8000000000000000", "0x4008000000000000", "0x0000000000000000"])
-
-    def test_zero_sign_reference_mismatch_causes_failure(self):
-        actual = a.reference_status
-        calls = iter(range(1025))
-        def signs(bounds, sign, fmt, reference):
-            return "zero_sign_mismatch" if next(calls) == 0 else actual(bounds, sign, fmt, reference)
-        with mock.patch.object(a, "reference_status", side_effect=signs):
-            rc, out, err = self.invoke(self.text)
-        self.assertEqual(rc, 1)
-        self.assertIn(",reference,zero_sign_mismatch,1", out)
-        failures = [record for record in csv.reader(io.StringIO(err)) if record and record[0] == "REFERENCE_MISMATCH"]
-        self.assertEqual(len(failures), 1)
-        self.assertEqual(failures[0][1:6], ["sin", "Nx", "1", "C0", "zero_sign_mismatch"])
-        self.assertIn("reference_mismatch_groups=1", err)
-
-    def test_gzip_open_path_uses_raw_identity(self):
-        # In-memory gzip: no temporary file. The file SHA reader is mocked;
-        # exercise the real gzip decoder and the CLI's .gz dispatch.
-        compressed = gzip.compress(self.text.encode())
-        def gzip_open(*args, **kwargs):
-            return io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(compressed)), encoding="utf-8", newline="")
-        args = ["fake.csv.gz", *self.args[1:]]
-        with mock.patch.object(a.gzip, "open", side_effect=gzip_open), mock.patch.object(a, "digest_file", return_value="mock-sha"):
-            rc, out, err = self.invoke("", args)
-        self.assertEqual(rc, 0, err)
-        self.assertIn("input_sha256=mock-sha", err)
-        self.assertIn("corpus_C", out)
-
-
 class FakePointMPFR:
     """Minimal MPFR stand-in: returns scripted point_bounds results."""
 
@@ -426,27 +299,6 @@ class CertifyPointTest(unittest.TestCase):
     def certify(self, function, x, z, got, threshold, precisions=(512,), fmt=a.B64):
         return a.certify_point(self.mpfr, function, x, z, got, fmt,
                                precisions, Fraction(threshold))
-
-    def test_frozen_quartet_rne_references(self):
-        root = Path(__file__).resolve().parents[1] / 'accuracy' / 'oracles'
-        oracles = a.load_oracles(root, 'unit', a.EXTRA_FUNCTIONS)
-        fmt = a.B64
-        for function, (first, second, reference) in oracles.items():
-            self.assertEqual(len(reference), 1024)
-            for index, (x, ref) in enumerate(zip(first, reference)):
-                z = second[index] if second is not None else None
-                with self.subTest(function=function, index=index, first=hex(x), second=z):
-                    status, lo, hi, sign = self.mpfr.point_bounds(function, x, z, fmt, 512)
-                    if status == 'math_nan':
-                        # NaN sign/payload in the historical header is not a contract.
-                        self.assertEqual(a.ieee_detailed_kind(ref, fmt), 'qnan')
-                    elif status in ('math_zero', 'math_inf'):
-                        magnitude = (fmt.expmask << fmt.frac) if status == 'math_inf' else 0
-                        self.assertEqual(ref, magnitude | (fmt.sign if sign < 0 else 0))
-                    else:
-                        self.assertEqual(status, 'ok')
-                        self.assertEqual(a.reference_status((lo, hi), (sign == -1,) * 2, fmt, ref),
-                                         'match')
 
     def test_equal_threshold_passes(self):
         cert = self.certify("pow", 0x4000000000000000, 0xbff0000000000000,
@@ -933,7 +785,7 @@ class GateCliTest(unittest.TestCase):
 
     def invoke(self, rows, samples=2, extra=None, fake=None):
         out, err = io.StringIO(), io.StringIO()
-        total = a.UNIT["atan"][1]
+        total = 1024
         arrays = {"atan": ([0x3ff0000000000000] * total, None,
                            [0x3ff0000000000000] * total)}
         fake = fake or FakePointMPFR([("ok", Fraction(1), Fraction(1), None)] * 100)

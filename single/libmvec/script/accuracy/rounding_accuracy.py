@@ -170,11 +170,19 @@ def selected(text):
 def array_names(fn):
  if fn in CELL_CAPTURE_FUNCTIONS:
   spec=CELL_SPEC[fn]; return (spec['x'],None,spec['ref'])
+ if fn in EXTRA_FUNCTIONS:
+  return ('input_bits','second_bits' if fn in BINARY_FUNCTIONS else None,'reference_bits')
  return ACCURACY_ARRAYS[fn]
 
 
+def fixture(fn):
+ try: return FIXTURES[fn]
+ except KeyError:
+  raise ValueError(f'{fn}: 仓库内没有固定语料；请先用上游生成器生成头并登记 fixture/arrays') from None
+
+
 def oracle(headers,fn):
- name,count,limit,digest=FIXTURES[fn]; path=Path(headers)/name
+ name,count,limit,digest=fixture(fn); path=Path(headers)/name
  if not path.is_file() or sha(path)!=digest: raise ValueError(f'{fn}: 冻结 oracle SHA 不符: {path}')
  text=path.read_text(encoding='ascii')
  values=[]
@@ -250,7 +258,7 @@ def semantics(fn,source=None):
 
 
 def sample_count(fn,samples):
- total=FIXTURES[fn][1]
+ total=fixture(fn)[1]
  if samples is None: return total
  if not 1<=samples<=total: raise ValueError(f'{fn}: --samples 必须在 1..{total}')
  return samples
@@ -297,7 +305,7 @@ def cell_case_lines(fn,path,pairs,lmuls,samples):
         '#define KIND 0','#define NX_ONLY 1','#define CANONICAL_VL 1',
         f'#define LMUL_BITS {lmuls_mask(lmuls)}u',
         f'#define SEMANTIC_MIXED {CELL_SEMANTIC_MIXED}',f'#define SEMANTIC_IVS {CELL_SEMANTIC_IVS}',
-        f'#define ORACLE_COUNT {spec["count"]}',f'#define ORACLE_LIMIT {FIXTURES[fn][2]}',
+        f'#define ORACLE_COUNT {spec["count"]}',f'#define ORACLE_LIMIT {fixture(fn)[2]}',
         f'#define ORACLE_X {spec["x"]}',f'#define ORACLE_REF {spec["ref"]}']
  for i,name in enumerate(spec['sym']): lines.append(f'#define NX{i+1} {name}')
  if samples is not None: lines.append(f'#define SAMPLE_COUNT {samples}')
@@ -308,7 +316,7 @@ def cell_case_lines(fn,path,pairs,lmuls,samples):
 
 
 def case_header(dest,headers,fn,samples=None,nx_only=False,lmuls=None):
- path=Path(headers)/FIXTURES[fn][0]
+ path=Path(headers)/fixture(fn)[0]
  if fn in CELL_CAPTURE_FUNCTIONS:
   if not nx_only: raise ValueError(f'{fn} 采集必须 --nx-only：该库只有 Nx 入口')
   if not lmuls: raise ValueError(f'{fn} 采集缺少 LMUL 列表')
@@ -452,7 +460,7 @@ def run(args):
        ('tls-anchor',RUNTIME/'tls_anchor.c'),('tls-linker',RUNTIME/'tls-safe.ld'),('linker',ROOT/'thirdparty/link.ld'),
        ('am',ROOT/'thirdparty/am-riscv64-xs.a'),('klib',ROOT/'thirdparty/klib-riscv64-xs.a')]
  if args.nemu: deps.append(('nemu',args.nemu.resolve()))
- for f in fs: deps += [('oracle-'+f,headers/FIXTURES[f][0]),('semantic-'+f,semantics(f,semantic_source(headers,f))[0] or headers/FIXTURES[f][0])]
+ for f in fs: deps += [('oracle-'+f,headers/fixture(f)[0]),('semantic-'+f,semantics(f,semantic_source(headers,f))[0] or headers/fixture(f)[0])]
  for role,path in deps: identify(role,path)
  plan_fields=('role','functions','build_only','headers_dir','samples','max_instr','nx_only','lmuls')
  plan_row=dict(role=args.role,functions=','.join(fs),build_only=int(args.build_only),headers_dir=str(headers),
@@ -769,7 +777,7 @@ def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expecte
  if len(config)!=6 or config[1]!=fn: raise ValueError('目标配置缺失或函数不符')
  try: vlenb,count,ns,limit=map(int,config[2:])
  except ValueError: raise ValueError('目标配置非整数') from None
- if vlenb<16 or vlenb>2048 or vlenb&(vlenb-1) or 2*vlenb//(width//8)>512 or (count,ns,limit)!=(len(corpus[0]),len(sem),FIXTURES[fn][2]):
+ if vlenb<16 or vlenb>2048 or vlenb&(vlenb-1) or 2*vlenb//(width//8)>512 or (count,ns,limit)!=(len(corpus[0]),len(sem),fixture(fn)[2]):
   raise ValueError('VLEN、数量、语义数量或阈值与冻结配置不符')
  total_groups=total_values=0
  for iface in range(1 if nx_only else 2):
@@ -777,7 +785,7 @@ def _analyze_function(fn,it,headers,lane_writer,group_writer,stats,pairs,expecte
    runs=[];semantic_samples=None;counted=dict(calls=0,lanes=0,sem_calls=0)
    for rm in modes:
     values=array.array('I' if width==32 else 'Q'); special=[];descriptors=[]
-    for spec in expected_groups(fn,iface,m,vlenb,corpus,sem,FIXTURES[fn][1],
+    for spec in expected_groups(fn,iface,m,vlenb,corpus,sem,fixture(fn)[1],
                                 CELL_SEMANTIC_MIXED if cell else 2,
                                 CELL_SEMANTIC_IVS if cell else 4,cell):
      row,ys=parse_group(get_record(it,'RA_GROUP'),fn,iface,m,rm,spec,corpus,width)
@@ -924,9 +932,9 @@ def analyze(args):
  observer_sha=observer[0]['sha256'];check_observer(observer_sha)
  if any(r['status']!='0' for r in cmd): raise ValueError('存在未成功命令')
  for f in fs:
-  expected=(headers/FIXTURES[f][0]).resolve()
+  expected=(headers/fixture(f)[0]).resolve()
   matches=[r for r in ids if r['role']=='oracle-'+f]
-  if len(matches)!=1 or Path(matches[0]['path'])!=expected or matches[0]['sha256']!=FIXTURES[f][3]: raise ValueError('运行 oracle 身份不符')
+  if len(matches)!=1 or Path(matches[0]['path'])!=expected or matches[0]['sha256']!=fixture(f)[3]: raise ValueError('运行 oracle 身份不符')
  if [r['label'] for r in cmd if r['label'].startswith('nemu-')]!=['nemu-'+f for f in fs]:
   raise ValueError('NEMU 命令顺序或函数覆盖不符')
  paths={};executions=[]

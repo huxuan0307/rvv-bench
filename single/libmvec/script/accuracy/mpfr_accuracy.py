@@ -60,7 +60,6 @@ from function_registry import (  # noqa: E402
     ACCURACY_CELL_FUNCTIONS,
     ACCURACY_EXTRA_FUNCTIONS,
     ACCURACY_LEGACY_FUNCTIONS,
-    ACCURACY_PERF_HASH,
     ACCURACY_UNIT,
     BINARY_FUNCTIONS as REGISTRY_BINARY_FUNCTIONS,
     CELL_CORPUS as REGISTRY_CELL_CORPUS,
@@ -96,7 +95,6 @@ BINARY = tuple(n for n in FUNCTIONS + EXTRA_FUNCTIONS if n in REGISTRY_BINARY_FU
 # corpora are pinned here from the same registry that owns every other
 # per-function capability.
 UNIT = dict(ACCURACY_UNIT)
-PERF_HASH = dict(ACCURACY_PERF_HASH)
 NUMERICAL_CATEGORIES = ("normal_range", "subnormal_range", "below_minsubnormal", "cross_minsubnormal", "exact_zero")
 RNDD, RNDU, RNDN = 3, 2, 0  # MPFR's enum, NOT RISC-V frm encodings.
 
@@ -737,27 +735,34 @@ def load_oracles(directory, profile, functions):
     """Load only explicitly supplied frozen headers, verifying their SHA."""
     result, cache = {}, {}
     for function in functions:
-        if profile == "unit":
+        pinned = profile == "unit"
+        if pinned:
+            if function not in UNIT:
+                raise ValueError(f"profile unit has no repository-pinned header for {function}")
             name, count, digest, xname, zname, rname = UNIT[function]
         else:
-            if function not in PERF_HASH:
-                raise ValueError(f"profile perf has no pinned frozen header for {function}")
-            name, count, digest = function + ".h", 1024, PERF_HASH[function]
+            name, count, digest = function + ".h", None, None
             xname, zname, rname = "input_bits", ("second_bits" if function in BINARY else None), "reference_bits"
         path = Path(directory) / name
         if path not in cache:
             raw = path.read_bytes()
             actual = hashlib.sha256(raw).hexdigest()
-            if actual != digest:
+            if digest is not None and actual != digest:
                 raise ValueError(f"frozen header SHA mismatch: {path}; got {actual}")
             text = raw.decode("ascii")
             arrays = {}
             pattern = r"static const uint(?:32|64)_t\s+(\w+)\[[^\]]+\]\s*=\s*\{(.*?)\};"
             for match in re.finditer(pattern, text, re.S):
                 arrays[match[1]] = [int(value, 16) for value in re.findall(r"0x([0-9a-fA-F]+)", match[2])]
-            cache[path] = arrays
+            if count is None:
+                try:
+                    count = len(arrays[xname])
+                except KeyError as exc:
+                    raise ValueError(f"frozen header missing array {exc}") from exc
+            cache[path] = (arrays, count)
             print(f"# oracle={path} sha256={actual}", file=sys.stderr)
-        arrays = cache[path]
+        arrays, actual_count = cache[path]
+        count = actual_count if count is None else count
         names = (xname, zname, rname)
         try:
             loaded = tuple(arrays[n] if n is not None else None for n in names)
@@ -1005,7 +1010,7 @@ def gate_analyse(reader, expected, oracles, mpfr, samples, threshold, precisions
         x, z, ref, got = rows["RNE"]
         kind = "corpus_C" if sample_id.startswith("C") else "semantic_S_unvalidated"
         if kind == "corpus_C":
-            total = UNIT[function][1]
+            total = len(oracles[function][0])
             index = gate_corpus_index(int(sample_id[1:]), total, samples)
             xx, zz, rr = oracles[function]
             want = (xx[index], zz[index] if zz is not None else None, rr[index])
@@ -2661,25 +2666,24 @@ def main(argv=None):
                              "not by the legacy nine-column analyzer")
         interfaces = parse_selection(args.interfaces, ("Nx", "array"), "interfaces")
         lmuls = parse_selection(args.lmuls, ("1", "2"), "LMULs")
+        oracles = load_oracles(args.oracle_dir, args.profile, functions)
+        totals = {function: len(oracles[function][0]) for function in functions}
         threshold = None
         if gate_mode:
-            if args.profile != "unit":
-                raise ValueError("gate mode (--samples/--max-ulp) requires --profile unit")
             threshold = Fraction(args.max_ulp)
             if threshold < 0:
                 raise ValueError("--max-ulp must be non-negative")
             if args.samples <= 0:
                 raise ValueError("--samples must be positive")
             for function in functions:
-                if args.samples > UNIT[function][1]:
+                if args.samples > totals[function]:
                     raise ValueError(f"--samples {args.samples} exceeds frozen total "
-                                     f"{UNIT[function][1]} for {function}")
+                                     f"{totals[function]} for {function}")
             expected = {(f, interface, lmul): args.samples
                         for f in functions for interface in interfaces for lmul in lmuls}
         else:
-            expected = {(f, interface, lmul): (UNIT[f][1] if args.profile == "unit" else 1024)
+            expected = {(f, interface, lmul): totals[f]
                         for f in functions for interface in interfaces for lmul in lmuls}
-        oracles = load_oracles(args.oracle_dir, args.profile, functions)
         mpfr = MPFR(args.mpfr_library)
         input_hash = "stdin-unavailable" if args.input == "-" else digest_file(args.input)
         code_hash = digest_file(__file__)

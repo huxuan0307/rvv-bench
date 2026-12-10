@@ -11,7 +11,7 @@
 - 文件可以是 CSV、`.csv.gz`，或经 stdin 提供 CSV（`-`）。gzip 文件记录压缩文件的 SHA256；stdin 标注 `stdin-unavailable`，不能用作输入字节身份的证明。
 - 采集 CSV 表头严格为 `function,interface,lmul,sample_id,frm,x_bits,z_bits,y_bits,ref_bits`，末尾可选 `rne_ref_ulp`（空或无符号十进制，仅校验格式，不参与真值计算）。默认分析原七函数；四函数须显式用 `--functions` 选择。`interface` 为 `Nx`/`array`；`lmul` 为 `1`/`2`；`frm` 为 0–4 或 RNE、RTZ、RDN、RUP、RMM。位字段为恰好 8 位（binary32）或 16 位（binary64）十六进制，可有 `0x` 前缀。一元函数 `z_bits` 为空；`pow` 与 `atan2` 的 `x_bits,z_bits` 分别按第一、第二输入顺序，`atan2` 即 `y,x`。采集表的 `y_bits` 是输出。`ref_bits` 是冻结的目标格式 RNE 参考位，**不是高精度真值**。
 - 相同 `(function,interface,lmul,sample_id)` 必须五行相邻，且恰好各出现一种 `frm`，输入和参考位完全相同。同一 `(function,interface,lmul)` 的所有 ID 形成一个不可重开的连续块。语料 ID 为 `C0`、`C1` 等，从零起覆盖所选 profile 的整个冻结范围；语义 ID 为 `S<组号>:<lane号>`，其 `ref_bits` 必须为空。不得重复 ID、缺 ID、缺某个预期块或提供空输入。各块必须覆盖由 `--functions`、`--interfaces`、`--lmuls` 确定的笛卡尔积；缩小选项只代表缩小后的实验范围。
-- `--profile unit` 使用各函数的冻结单元 oracle；四函数每个头 1024 条。`--profile perf` 仅支持原七函数，每函数 1024 条性能输入。`--oracle-dir` 必须显式指向相应冻结头目录。工具核对冻结头 SHA256 和每个 `C` ID 的 x/z/ref；错误或缺失则失败。性能输入范围较窄，不能把结果推广到单元语料或数学全域。上述五模式比较中，`S` 样本不计入语料完整性或参考匹配合格率。
+- `--profile unit` 使用注册表中固定 SHA 的单元 oracle；没有注册 fixture 的函数必须由调用者提供外部头。`--profile perf` 读取调用者提供的 glibc/SLEEF 回放头，不假定 1024 条，也不固定仓库 SHA。`--oracle-dir` 必须显式指向相应头目录。工具核对固定头的 SHA256（如有）和每个 `C` ID 的 x/z/ref；错误或缺失则失败。性能输入范围较窄，不能把结果推广到单元语料或数学全域。上述五模式比较中，`S` 样本不计入语料完整性或参考匹配合格率。
 - `--profile unit --samples N --max-ulp T` 选择限额 RNE 真值门禁，替代上述五模式分组规则。每组 `C<i>` 映射到原头的 `i * total // N`；`S` 的真值也逐条判定，但覆盖须由采集验收证明。使用 `--capture-complete` 核对采集工具对 CSV 的完成凭据，四函数实验选择 `--interfaces Nx --lmuls 1,2`。只有区间误差上界 `U ≤ T` 才可通过；`L > T` 失败，未决也阻止验收。
 
 ## 复现四函数冻结 RNE 参考头
@@ -24,7 +24,7 @@ python3 -B single/libmvec/script/accuracy/mpfr_accuracy.py --generate-headers \
   --functions atan,atan2,acos,log10 --count 1024
 ```
 
-输出目录必须不存在。工具先求证所有参考，再写各头并输出样本数与 SHA256；未决不写输出。参照[受版本控制的 oracle 头](../accuracy/oracles/)核对 SHA，并记录源 CSV 的 SHA。这个模式不凭空恢复历史语料，也不对目标实现作验收。[限额 Nx RNE 构建与分析入口](../README.md)与配对计时的有限值输入是不同的数据集。
+输出目录必须不存在。工具先求证所有参考，再写各头并输出样本数与 SHA256；未决不写输出。输出是调用者目录中的外部语料，不写入仓库；旧的四函数 1024 点头已移除。重新采集前须把外部头的数组名、条数与 SHA 登记进注册表；仅做误差分析时可对已有 CSV 使用 `--profile perf`。源码内置的 glibc 输入回放见[上游语料生成](../../UPSTREAM-CORPUS.zh.md)。这个模式不凭空恢复历史语料，也不对目标实现作验收。[限额 Nx RNE 构建与分析入口](../README.md)与配对计时的有限值输入是不同的数据集。
 
 ## 数值方法
 

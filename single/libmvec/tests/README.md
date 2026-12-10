@@ -17,13 +17,11 @@
 
 所有测试工作目录、stdout/stderr、TMPDIR/TMP/TEMP 和 staging 都放在名称含日期时间、全部上级路径均不含 `build` 的独立运行目录。构建产物放另一目录；两者必须互不包含。以下变量均由调用者设置为绝对路径：`SRC` 是本目录的上级 libmvec 源目录，`RUN` 是本轮新的日期运行目录，`BUILD` 是另一新构建目录。不要覆盖或自动恢复旧运行。
 
-`PERF_ORACLES` 由调用者设为冻结七函数 perf 头的绝对目录；不要用当前生成数据或缺失的历史路径替代。
-
 ```sh
 [ ! -e "$RUN" ] || exit 1
 mkdir -p "$RUN/tmp"
 (cd "$RUN" && TMPDIR="$RUN/tmp" TMP="$RUN/tmp" TEMP="$RUN/tmp" \
-  TEST_TMPDIR="$RUN/tmp" LIBMVEC_PERF_ORACLE_DIR="$PERF_ORACLES" \
+  TEST_TMPDIR="$RUN/tmp" \
   PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover \
   -s "$SRC/tests/host" -p 'test_*.py' >host.stdout 2>host.stderr)
 ```
@@ -32,9 +30,9 @@ mkdir -p "$RUN/tmp"
 
 主机测试使用显式文件加载，不修改全局 `sys.path`。gate、frm、rounding 和组比较的测试使用合成记录，覆盖缺失、重复、乱序、截断、伪造控制流及身份不符等拒绝规则；它们不代表真实目标已通过。
 
-主机测试的 SEW 参数集中在 `host/host_params.py`：`SUPPORTED_SEWS` 声明支持的 binary32/binary64 两族，`ENABLED_SEWS` 是本轮实际传入的参数集，`CSV_FIXTURES` 给出每族一份冻结精度夹具。两族都已传入：CSV 与 gate 解析在 f32/f64 上各跑一份夹具；f64 的 MPFR 真值、frozen-header 生成、gate CLI、paired wire 以及 64 位 `pow`/`atan2` 解析用例直接运行；f32 单格链的 rounding 抽样继续用 f32 语料。真实 perf 冻结头（`sin.h` 等）仍由 `LIBMVEC_PERF_ORACLE_DIR` 显式提供，未设置时 `MpfrTest`/`CliTest` 跳过，而不是按 SEW 跳过。
+主机测试的 SEW 参数集中在 `host/host_params.py`：`SUPPORTED_SEWS` 声明支持的 binary32/binary64 两族，`ENABLED_SEWS` 是本轮实际传入的参数集，`CSV_FIXTURES` 给出每族一份冻结精度夹具。两族都已传入：CSV 与 gate 解析在 f32/f64 上各跑一份夹具；f64 的 MPFR 真值、frozen-header 生成、gate CLI、paired wire 以及 64 位 `pow`/`atan2` 解析用例直接运行；f32 单格链的 rounding 抽样继续用 f32 语料。旧的外部 perf 头和四函数 1024 点 oracle 已移除；MPFR 宿主测试不再依赖 `LIBMVEC_PERF_ORACLE_DIR`。
 
-MPFR 测试需要主机标准 LP64 MPFR/GMP ABI，指针及 C long 均为 64 位；已验证环境为 x86-64 Linux、MPFR 4.2.1。其他 ABI 或任意替代库需要独立验证。完整测试还需显式设置 `LIBMVEC_PERF_ORACLE_DIR` 指向冻结的七函数 perf 头目录；未设置时相关 fixture 测试显示 skipped，不能声称完整 MPFR 测试通过。不存在从任务目录层级推导输入的位置规则。
+MPFR 测试需要主机标准 LP64 MPFR/GMP ABI，指针及 C long 均为 64 位；已验证环境为 x86-64 Linux、MPFR 4.2.1。其他 ABI 或任意替代库需要独立验证。MPFR 宿主测试不再读取旧的七函数 perf 头，也不从任务目录层级推导输入位置。
 
 ## 七函数历史门禁
 
@@ -102,7 +100,7 @@ python3 -B "$SRC/script/accuracy/rounding_accuracy.py" analyze \
 
 ## 四函数限额 Nx RNE 与真值门禁
 
-四函数的精度采集同样由框架提供 `main()`。`--nx-only --samples N` 真正调用 atan、atan2、acos、log10 的 unmasked Nx m1/m2，只采 RNE；不调用 array、fixed 或 masked 入口。`N` 是每接口、每 LMUL、每函数的冻结语料采样数；`C<i>` 对应第 `floor(i×1024/N)` 条。`atan2` 以 `y,x` 顺序传入两个参数。冻结头的再生成见[四函数 MPFR 参考头](newmath/README-mpfr-accuracy.md#复现四函数冻结-rne-参考头)。
+四函数的精度采集同样由框架提供 `main()`。`--nx-only --samples N` 真正调用 atan、atan2、acos、log10 的 unmasked Nx m1/m2，只采 RNE；不调用 array、fixed 或 masked 入口。`N` 是每接口、每 LMUL、每函数的冻结语料采样数；`C<i>` 对应解析后语料头的第 `floor(i×total/N)` 条。`atan2` 以 `y,x` 顺序传入两个参数。旧的四函数 1024 点头已移除；重新采集前须生成外部语料并在注册表登记 `fixture`/`arrays`，否则采集工具会明确拒绝。冻结头的再生成见[四函数 MPFR 参考头](newmath/README-mpfr-accuracy.md#复现四函数冻结-rne-参考头)。
 
 ```sh
 FUNCS=atan,atan2,acos,log10
@@ -137,7 +135,7 @@ python3 -B "$SRC/script/accuracy/mpfr_accuracy.py" "$LANES" \
   >"$RUN/summary.csv" 2>"$RUN/analysis.stderr"
 ```
 
-unit 使用完整冻结单元语料，perf 使用每函数 1024 条冻结性能输入。必须显式选择对应 oracle-dir；分析器核对硬编码 SHA、每个 C ID 的 x/z/ref 和完整笛卡尔积。S 样本以 semantic_S_unvalidated 单列，不冒充语料覆盖。gzip 记录压缩字节身份，stdin 无输入字节身份。
+unit 使用注册表中固定 SHA 的单元语料；perf 使用调用者提供的 glibc/SLEEF 回放头，不固定 1024 条或仓库 SHA。必须显式选择对应 oracle-dir；分析器核对固定语料的 SHA（如有）、每个 C ID 的 x/z/ref 和完整笛卡尔积。S 样本以 semantic_S_unvalidated 单列，不冒充语料覆盖。gzip 记录压缩字节身份，stdin 无输入字节身份。
 
 工具从 IEEE 位精确重建输入，用 MPFR RNDD/RNDU 得真值区间，默认尝试 512/1024/2048 位；未决不能算通过。不使用 Python 浮点或把 MPFR_RNDA 当 RMM。各模式相对实际 RNE 输出的绝对数学误差，以精确输出中点和真值区间判 closer/tie/worse/unresolved。真值 ULP 的正规分母为 2^(floor(log2(|truth|))-fraction_bits)，次正规、极小和零用最小次正规间隔；分箱 zero、le_0.5、le_1、le_2、le_4、gt_4 需完整区间证明，跨 binade 或阈值未决单列。
 

@@ -77,6 +77,12 @@ def _validate_accuracy(accuracy, function):
         _require('fixture' not in accuracy and 'arrays' not in accuracy,
                  where + ': fixture/arrays require legacy or extra')
         return
+    if 'fixture' not in accuracy:
+        # The corpus is generated and supplied explicitly by the caller; an
+        # external corpus has no repository-pinned header identity.
+        _require('arrays' not in accuracy and 'perf_sha256' not in accuracy,
+                 where + ': fixture is required for repository-pinned corpora')
+        return
     _validate_fixture(accuracy.get('fixture'), where + '.fixture')
     arrays = accuracy.get('arrays')
     _require(isinstance(arrays, dict), where + '.arrays must be an object')
@@ -222,17 +228,21 @@ ACCURACY_LEGACY_FUNCTIONS = tuple(n for n in ORDER if _RECORDS[n]['accuracy']['l
 ACCURACY_EXTRA_FUNCTIONS = tuple(n for n in ORDER if _RECORDS[n]['accuracy']['extra'])
 ACCURACY_CELL_FUNCTIONS = tuple(n for n in ORDER if _RECORDS[n]['accuracy']['cell'])
 ACCURACY_CORPUS_FUNCTIONS = ACCURACY_LEGACY_FUNCTIONS + ACCURACY_EXTRA_FUNCTIONS
+ACCURACY_PINNED_FUNCTIONS = tuple(
+    n for n in ACCURACY_CORPUS_FUNCTIONS if 'fixture' in _RECORDS[n]['accuracy'])
+ACCURACY_EXTERNAL_FUNCTIONS = tuple(
+    n for n in ACCURACY_CORPUS_FUNCTIONS if n not in ACCURACY_PINNED_FUNCTIONS)
 ACCURACY_ARRAYS = MappingProxyType({
     n: (_RECORDS[n]['accuracy']['arrays']['input'],
         _RECORDS[n]['accuracy']['arrays']['second'],
         _RECORDS[n]['accuracy']['arrays']['reference'])
-    for n in ACCURACY_CORPUS_FUNCTIONS})
+    for n in ACCURACY_PINNED_FUNCTIONS})
 ACCURACY_FIXTURES = MappingProxyType({
     n: (_RECORDS[n]['accuracy']['fixture']['header'],
         _RECORDS[n]['accuracy']['fixture']['count'],
         _RECORDS[n]['accuracy']['fixture']['limit'],
         _RECORDS[n]['accuracy']['fixture']['sha256'])
-    for n in ACCURACY_CORPUS_FUNCTIONS})
+    for n in ACCURACY_PINNED_FUNCTIONS})
 ACCURACY_UNIT = MappingProxyType({
     n: (_RECORDS[n]['accuracy']['fixture']['header'],
         _RECORDS[n]['accuracy']['fixture']['count'],
@@ -240,10 +250,7 @@ ACCURACY_UNIT = MappingProxyType({
         _RECORDS[n]['accuracy']['arrays']['input'],
         _RECORDS[n]['accuracy']['arrays']['second'],
         _RECORDS[n]['accuracy']['arrays']['reference'])
-    for n in ACCURACY_CORPUS_FUNCTIONS})
-ACCURACY_PERF_HASH = MappingProxyType({
-    n: _RECORDS[n]['accuracy']['perf_sha256']
-    for n in ACCURACY_CORPUS_FUNCTIONS if 'perf_sha256' in _RECORDS[n]['accuracy']})
+    for n in ACCURACY_PINNED_FUNCTIONS})
 
 CELL_LMULS = tuple(sorted({lmul for n in ACCURACY_CELL_FUNCTIONS for lmul in _RECORDS[n]['lmuls']}))
 CELL_COUNT_MACROS = MappingProxyType({n: _RECORDS[n]['cell']['count_macro'] for n in ACCURACY_CELL_FUNCTIONS})
