@@ -20,6 +20,7 @@
 | 吞吐协议、CSV v2/v3 与证据边界 | [throughput/README.md](throughput/README.md) | `script/` 下 build/run/collect/perf_compare；v3 质量门槛与 v2 历史口径分开 |
 | 单次调用延迟/配对性能 | [延迟与配对框架](latency/README.zh.md) | `script/latency/` 下的构建、运行和解析入口；配对协议 2 与吞吐 CSV3 独立 |
 | 正确性、ABI、数值与主机测试 | [tests/README.md](tests/README.md) | 源码在 `tests/abi/`、`tests/unit/`、`tests/accuracy/`；入口在 `script/accuracy/`，主机测试在 `tests/host/` |
+| 冻结 glibc / SLEEF 共享输入 | [上游语料生成](UPSTREAM-CORPUS.zh.md) | 显式上游配方、f32/f64 位型、MPFR RNE 参考值和可选兼容头；仅宿主侧，不运行仿真 |
 | 实验候选源码与构建 | [algo-migration/README.md](algo-migration/README.md) | binary32 cosf 九源与 logf 候选位于 `algo-migration/{header,common,cosf,logf}/`，统一用 `script/migration/build_candidate_archive.py` 的函数优先布局构建 |
 | 短 trace 与波形定位 | [SEVENMATH.zh.md](SEVENMATH.zh.md) | 历史方法记录；当前脚本为 `script/build_trace.py`、`script/run_trace_*.py` |
 | 审批、版本失效、证据与报告门禁 | [workflow/README.md](workflow/README.md) | 显式 `--task`；不启动仿真 |

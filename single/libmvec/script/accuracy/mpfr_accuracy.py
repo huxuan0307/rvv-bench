@@ -218,7 +218,8 @@ class MpfrStruct(ctypes.Structure):
 
 
 class MPFR:
-    def __init__(self, library=None):
+    def __init__(self, library=None, *, operations=None):
+        """Bind the legacy registry, or an explicit {name: (symbol, arity)} map."""
         path = library or ctypes.util.find_library("mpfr")
         if not path:
             raise RuntimeError("libmpfr was not found")
@@ -226,6 +227,8 @@ class MPFR:
         self.lib = ctypes.CDLL(path)
         p = ctypes.POINTER(MpfrStruct)
         long, integer = ctypes.c_long, ctypes.c_int
+        if ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(long) != 8:
+            raise RuntimeError("ctypes MPFR binding requires an LP64 host")
 
         def bind(name, args, result):
             function = getattr(self.lib, name)
@@ -255,17 +258,25 @@ class MPFR:
         get_version = bind("mpfr_get_version", [], ctypes.c_char_p)
         self.version = get_version().decode("ascii")
         self.ops = {}
-        for name in ALL_FUNCTIONS:
-            symbol = TRUTH_SYMBOL.get(name, name)
-            args = [p, p, p, integer] if name in BINARY else [p, p, integer]
-            self.ops[name] = bind("mpfr_" + symbol, args, integer)
-            # The f32 cell families bind to the plain MPFR ops named by their
-            # truth symbol; expose
-            # the alias without registering cos/exp/log as separate functions.
-            if symbol != name:
+        self.arities = {}
+        legacy = operations is None
+        if legacy:
+            operations = {name: (TRUTH_SYMBOL.get(name, name), 2 if name in BINARY else 1)
+                          for name in ALL_FUNCTIONS}
+        for name, (symbol, arity) in operations.items():
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", symbol) or arity not in (1, 2):
+                raise ValueError(f"invalid real MPFR operation: {name} -> {symbol}/{arity}")
+            try:
+                self.ops[name] = bind("mpfr_" + symbol, [p] * (arity + 1) + [integer], integer)
+            except AttributeError as exc:
+                raise ValueError(f"MPFR {self.version} lacks mpfr_{symbol} for {name}") from exc
+            self.arities[name] = arity
+            # Preserve the legacy convenience names and their input arity.
+            if legacy and symbol != name:
                 self.ops[symbol] = self.ops[name]
-        if ctypes.sizeof(ctypes.c_void_p) != 8 or ctypes.sizeof(long) != 8:
-            raise RuntimeError("ctypes MPFR binding requires an LP64 host")
+                self.arities[symbol] = arity
+                self.ops[symbol] = self.ops[name]
+                self.arities[symbol] = arity
 
     def new(self, precision):
         result = MpfrStruct()
@@ -325,12 +336,13 @@ class MPFR:
         values = (x, z, lower, upper)
         try:
             self.set_ieee(x, xbits, fmt)
-            if function in BINARY:
+            binary = self.arities[function] == 2
+            if binary:
                 self.set_ieee(z, zbits, fmt)
             results, flags = [], []
             for out, rnd in ((lower, RNDD), (upper, RNDU)):
                 self.clear_flags()
-                if function in BINARY:
+                if binary:
                     ternary = self.ops[function](ctypes.byref(out), ctypes.byref(x), ctypes.byref(z), rnd)
                 else:
                     ternary = self.ops[function](ctypes.byref(out), ctypes.byref(x), rnd)
@@ -391,9 +403,10 @@ class MPFR:
         values = (x, z, lower, upper)
         try:
             self.set_ieee_all(x, xbits, fmt)
-            if function in BINARY:
+            binary = self.arities[function] == 2
+            if binary:
                 self.set_ieee_all(z, zbits, fmt)
-            operands = (x, z) if function in BINARY else (x,)
+            operands = (x, z) if binary else (x,)
             flags = []
             ends = (lower, upper)
             for out, rnd in zip(ends, (RNDD, RNDU)):
@@ -1154,6 +1167,11 @@ def rne_point_bits(mpfr, function, first, second, fmt, precisions):
     """
     if function not in EXTRA_FUNCTIONS:
         raise ValueError(f"unsupported oracle function: {function}")
+    return directed_rne_bits(mpfr, function, first, second, fmt, precisions)
+
+
+def directed_rne_bits(mpfr, function, first, second, fmt, precisions):
+    """Resolve RNE bits only when a bound pair proves the same rounding."""
     precisions = tuple(precisions)
     if (not precisions or any(not isinstance(p, int) or p < 64 or p > 16384
                               for p in precisions)
