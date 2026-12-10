@@ -44,6 +44,13 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(pipeline.PROFILES['fast'], 'adaptive')
         self.assertEqual(pipeline.PROFILES['full'], 32)
 
+    def test_dramsim3_config_is_optional_with_repo_default(self):
+        # 省略 --dramsim3-ini 时解析结果留空，由 main 填入随仓库分发的 DDR4 配置。
+        args = pipeline.parse_args(['--prefix', 'p', '--data-dir', 'd', '--emu', 'e',
+                                    '--reference', 'r', '--output', 'o'])
+        self.assertIsNone(args.dramsim3_ini)
+        self.assertTrue(pipeline.DEFAULT_DRAM_INI.is_file())
+
     def test_pick_r_fills_window(self):
         # sin 标量约 92.85 周期/元素、exp 标量约 9.32：都落在 30k 窗口量级。
         self.assertEqual(pipeline.pick_r(128, 1, 92.85), 3)

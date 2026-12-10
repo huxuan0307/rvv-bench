@@ -34,6 +34,14 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(pipeline.parse_args(required).timeout, '24h')
         self.assertEqual(pipeline.parse_args([*required, '--jobs', '96']).jobs, 96)
 
+    def test_dramsim3_config_is_optional_with_repo_default(self):
+        # 省略 --dramsim3-ini 时解析结果留空，由 main 填入随仓库分发的 DDR4 配置。
+        argv = self.required('--functions', FUNCTION)
+        index = argv.index('--dramsim3-ini')
+        del argv[index:index + 2]
+        self.assertIsNone(pipeline.parse_args(argv).dramsim3_ini)
+        self.assertTrue(pipeline.DEFAULT_DRAM_INI.is_file())
+
     def test_functions_are_required_and_selected_explicitly(self):
         # 用户要求：两入口的 --functions 都必填，省略在参数解析期失败，
         # 不隐式落到任何已注册函数。
