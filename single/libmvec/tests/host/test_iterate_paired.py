@@ -5,23 +5,67 @@ import sys
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).resolve().parents[2] / 'script' / 'latency'
+SCRIPT = Path(__file__).resolve().parents[2] / 'script'
+sys.path.insert(0, str(SCRIPT / 'latency'))
 sys.path.insert(0, str(SCRIPT))
 import iterate_paired as pipeline  # noqa: E402
+import function_registry as registry  # noqa: E402
+
+PAIRED = registry.PAIRED_FUNCTIONS
+FUNCTION = registry.role('paired')
+PEER = registry.role('paired_peer')
+THIRD = next(name for name in PAIRED if name not in (FUNCTION, PEER))
+THREE = ','.join((FUNCTION, THIRD, PEER))
 
 
 class ProfileTests(unittest.TestCase):
+    def required(self, *extra):
+        return ['--prefix', 'toolchain', '--data-dir', 'corpus', '--emu', 'gsim',
+                '--reference', 'nemu.so', '--dramsim3-ini', 'dram.ini',
+                '--output', '20261205-000000-paired', *extra]
+
     def test_jobs_default_for_paired_measurement(self):
-        required = ['--prefix', 'toolchain', '--data-dir', 'corpus', '--emu', 'gsim',
-                    '--reference', 'nemu.so', '--dramsim3-ini', 'dram.ini',
-                    '--output', '20261205-000000-paired']
+        required = self.required('--functions', FUNCTION)
         self.assertEqual(pipeline.parse_args(required).jobs, 64)
         self.assertEqual(pipeline.parse_args(required).timeout, '24h')
         self.assertEqual(pipeline.parse_args([*required, '--jobs', '96']).jobs, 96)
+
+    def test_functions_are_required_and_selected_explicitly(self):
+        # 用户要求：两入口的 --functions 都必填，省略在参数解析期失败，
+        # 不隐式落到任何已注册函数。
+        with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            pipeline.parse_args(self.required())
+        self.assertIn('--functions', err.getvalue())
+        for function in (FUNCTION, PEER):
+            self.assertEqual(pipeline.parse_args(
+                self.required('--functions', function)).functions, function)
+
+    def run_main(self, functions):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / 'out'
+            argv = self.required('--functions', functions)
+            argv[argv.index('--output') + 1] = str(out)
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as caught:
+                pipeline.main(argv)
+            return caught.exception, out
+
+    def test_empty_or_unknown_functions_fail_before_creating_output(self):
+        # `--functions ''` / `' , '` 不能形成零单元的空成功结果。
+        for value in ('', ' , '):
+            error, out = self.run_main(value)
+            self.assertIn('--functions 不能为空', str(error))
+            self.assertFalse(out.exists())
+        error, _ = self.run_main(FUNCTION + ',sqrt')
+        self.assertIn('unknown function(s): [\'sqrt\']', str(error))
+        # 重复名会让同一 (函数, 探针) 并发写同一镜像，必须在落盘前拒绝。
+        error, out = self.run_main(FUNCTION + ',' + FUNCTION)
+        self.assertIn('--functions 不能重复', str(error))
+        self.assertFalse(out.exists())
 
     def test_fast_keeps_protocol_windows(self):
         # fast 只压窗口长度，稳态窗口数与协议门限不变；R 交给构建器自校准。
@@ -71,18 +115,18 @@ class ConcurrencyTests(unittest.TestCase):
             return tuple(int(cells[key]) for key in ('pool', 'tasks', 'peak'))
 
     def test_single_unit_uses_one_worker_at_default_capacity(self):
-        self.assertEqual(self.run_batch(64, 'sqrt', lambda a, o, u: u), (64, 1, 1))
+        self.assertEqual(self.run_batch(64, PEER, lambda a, o, u: u), (64, 1, 1))
 
     def test_peak_counts_running_workers_and_excludes_queued_work(self):
         barrier = threading.Barrier(2, timeout=3)
 
         def worker(a, o, unit):
-            if unit['function'] in {'sin', 'cos'}:
+            if unit['function'] in {FUNCTION, THIRD}:
                 barrier.wait()
             return unit
 
-        self.assertEqual(self.run_batch(2, 'sin,cos,sqrt', worker), (2, 3, 2))
-        self.assertEqual(self.run_batch(1, 'sin,cos,sqrt', lambda a, o, u: u), (1, 3, 1))
+        self.assertEqual(self.run_batch(2, THREE, worker), (2, 3, 2))
+        self.assertEqual(self.run_batch(1, THREE, lambda a, o, u: u), (1, 3, 1))
 
     def test_failed_worker_does_not_publish_concurrency(self):
         with tempfile.TemporaryDirectory() as temp:

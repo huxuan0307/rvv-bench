@@ -1,29 +1,28 @@
 # libmvec 配对性能与延迟框架
 
-[配对驱动](paired_main.c) 持有 `main()`、遍历矩阵并输出协议；[探针模板](paired_probe_impl.inc) 直接调用所选归档的 `_ZGV`。数学实现不包含测试入口。配对注册 atan、atan2、acos、log10、sin、exp 的双精度公开入口，各定义 m1/m2、固定/Nx、masked/unmasked 八个探针；实际仅能选取所用归档提供的 ABI 格。binary32 家族 cosf、expf 另注册 VLA-nomask 的 `_ZGV{L}Nxv_<fn>`（L=1/2/4/8）四格，模板为 [paired_probe_f32.inc](paired_probe_f32.inc)；两族共用[唯一注册表](../script/function_registry.py)与 [paired_registry.h](paired_registry.h) 宏表，新增函数不复制探针代码。atan2 参数顺序是 `y,x`。新增注册本身不代表已在目标校准，私有 `_len` 不在此矩阵。独立的[吞吐框架](../throughput/README.md)使用 `LIBMVEC_CSV,3`；不能用其解析器读取配对协议 2。
+[配对驱动](paired_main.c) 持有 `main()`、遍历矩阵并输出协议；[探针模板](paired_probe_impl.inc) 直接调用所选归档的 `_ZGV`。数学实现不包含测试入口。配对注册表当前登记 `latency.f32` 标记的 binary32 家族：每族注册 VLA-nomask 的 `_ZGV{L}Nxv_<fn>`（L=1/2/4/8）四格，模板为 [paired_probe_f32.inc](paired_probe_f32.inc)，实际仅能选取所用归档提供的 ABI 格。`--functions` 是必填项：构建器与 [快速迭代流水线](../script/latency/iterate_paired.py) 都不隐式选函数，必须显式点名。函数清单只由[唯一注册表](../script/function_registry.py)与 [paired_registry.h](paired_registry.h) 宏表派生，新增函数不复制探针代码。atan2 参数顺序是 `y,x`。新增注册本身不代表已在目标校准，私有 `_len` 不在此矩阵。独立的[吞吐框架](../throughput/README.md)使用 `LIBMVEC_CSV,3`；不能用其解析器读取配对协议 2。
 
 ## 工作量与依赖
 
 - **延迟**：`B=S=1`，上一次返回值经 `r-r` 和 `seed+(r-r)` 形成真实依赖，下一次调用仍收到原始 seed 位。masked 先清理 inactive 返回 lane，atan2 则把同一个零加到两个 operand。测到的是含加载、桥接和 ABI 代价的调用链，不是纯内核延迟。
 - **吞吐**：独立调用按相同 corpus 前缀和谓词运行；`B` 重复 pass，`S=1,2,4` 控制窗口内的独立 streams。`N` 是每 pass 的标量元素数，`L` 是每调用 lane 数；完整工作量是 `calls=R×K×B×(N/L)`。`N%L!=0` 或 `(N/L)%S!=0` 的点有显式 skip，不改工作量去凑结果。
-- **输入**：显式指定冻结的 binary64 正规、非零输入头与 SHA256 清单；参考必须有限。各头须包含 `DATA_COUNT`、`ORACLE_LIMIT`、`input_bits`、`reference_bits`；`second_bits` 仅用于 atan2。binary32 家族用同一格式的 8 位十六进制字（`U` 后缀），种子须为有限正规数且参考有限；`r-r` 闭环要求返回有限，所以 expf 种子必须避开溢出（exp(x) 溢出时 `inf-inf` 会破坏桥接）。若独立吞吐工具的一元头带第二参数占位，先派生严格一元头并锁其 SHA256，保留原头、派生关系和输入/参考位型，不把占位作为第二输入。`exp` 的正输入在仅延迟模式中限为 `x ≤ 709`，在包含吞吐模式中限为 `x ≤ 687`（给正值累加留余量）；有限下溢结果可维持闭环，不代表下溢语义已验。`sin` 不限有限正规输入幅度，但慢归约数据若纳入应单列其分布，避免冒充常见输入。RNE 下只有返回有限数的 active lane 才能用 `r-r` 恢复输入；调度校准需另以 trace 核验冻结前缀返回有限、恢复位型正确。窗口外的编码步距检查和 checksum 可定位问题，但不能代替真值 ULP、特殊值、完整 ABI 或消费者 LTO 验收。
+- **输入**：显式指定冻结的 binary64 正规、非零输入头与 SHA256 清单；参考必须有限。各头须包含 `DATA_COUNT`、`ORACLE_LIMIT`、`input_bits`、`reference_bits`；`second_bits` 仅用于 atan2。binary32 家族用同一格式的 8 位十六进制字（`U` 后缀），种子须为有限正规数且参考有限；`r-r` 闭环要求返回有限，所以指数型家族的种子必须避开溢出（exp(x) 溢出时 `inf-inf` 会破坏桥接）。若独立吞吐工具的一元头带第二参数占位，先派生严格一元头并锁其 SHA256，保留原头、派生关系和输入/参考位型，不把占位作为第二输入。`exp` 的正输入在仅延迟模式中限为 `x ≤ 709`，在包含吞吐模式中限为 `x ≤ 687`（给正值累加留余量）；有限下溢结果可维持闭环，不代表下溢语义已验。`sin` 不限有限正规输入幅度，但慢归约数据若纳入应单列其分布，避免冒充常见输入。RNE 下只有返回有限数的 active lane 才能用 `r-r` 恢复输入；调度校准需另以 trace 核验冻结前缀返回有限、恢复位型正确。窗口外的编码步距检查和 checksum 可定位问题，但不能代替真值 ULP、特殊值、完整 ABI 或消费者 LTO 验收。
 
 ## 构建
 
-从 rvv-bench 根目录执行。下例只构建，不启动模拟器；`PAIRED_OUT` 必须是新目录，`DATA` 必须包含对应 `.h` 及清单。
+从 rvv-bench 根目录执行。下例只构建，不启动模拟器；`PAIRED_OUT` 必须是新目录，`DATA` 必须包含对应 `.h` 及清单。`ARCHIVE` 是含所选 LMUL 格的 logf 候选归档（`header/`、`common/`、`logf/` 构成的静态库），`CANDIDATE` 是同一次构建的候选标识；归档与标识都显式传入，避免误链接默认安装的 `libmvec`。
 
 ```sh
 S=single/libmvec/script/latency
 python3 -B "$S/build_latency.py" --protocol paired \
   --prefix "$PREFIX" --data-dir "$DATA" --header-sha-file "$DATA/SHA256SUMS" \
-  --functions atan,atan2,acos,log10 --vlen 128 --modes both --serial 1 \
-  --lengths 128,256 --batches 4 --paired-k 0,1,2,4,8 --streams 1,2,4 \
-  --rounds 10 --timing-repeat auto --output "$PAIRED_OUT" --tag paired
+  --functions logf --lmuls 1,2,4,8 --cells vla-nomask --vlen 128 \
+  --math-archive "$ARCHIVE" --candidate-id "$CANDIDATE" \
+  --modes latency --serial 1 --output "$PAIRED_OUT" --tag paired
 ```
 
-- `--functions sin,exp --only-case m1_fixed_unmasked` 把两个函数的共同 ABI 格装入同一镜像；同一归档/配置下，`--modes both` 可在同一进程测延迟和吞吐。`--only-case` 支持逗号或分号分隔多个公共探针名，同时裁剪编译、所需链接符号和运行矩阵。两侧换归档的性能对比仍需各自的镜像与运行。
-- `--calib` 增加五个有独立 ID 的延迟对照，用 atan 输入，不冒充函数数据。`--trace --timing-repeat 1` 构建独立的非计时参数位/掩码追踪，不可用来测周期。
-- 默认链接安装库。`--math-archive` 只在配对模式启用，必须提供所编译的全部 `_ZGV` 符号；标量参考来自工具链的真实 `libm-2.44.a`，不经自动引入 `libmvec.a` 的 `-lm`。`--split-modes` 下 `--math-archive` 只对 `--case cosf/expf` 放开（每格一镜像的 f32 候选链）。显式传入 `--candidate-id` 标识候选。`--lto` 审计最终链接后的基准，不代表实际消费者的 LTO 验收。
+- 单格候选验证用单归档单函数：`--functions logf --lmuls 1,2,4,8 --cells vla-nomask --modes latency` 只构建四格 VLA-nomask 延迟入口（binary32 家族当前只有延迟探针）。`--only-case` 支持逗号或分号分隔多个公共探针名，同时裁剪编译、所需链接符号和运行矩阵。同一镜像要选多个函数时，所选归档必须同时提供这些函数的全部所选 `_ZGV` 入口；一个候选归档只含一个家族，换家族就用各自的归档。
+- 不传 `--functions` 时构建器在参数解析期报错，不会退回到某个默认函数。默认链接安装库。`--math-archive` 只在配对模式启用，必须提供所编译的全部 `_ZGV` 符号；标量参考来自工具链的真实 `libm-2.44.a`，不经自动引入 `libmvec.a` 的 `-lm`。`--split-modes` 下 `--math-archive` 按归档入口符号逐格判定（每格一镜像的候选链），缺格时点名具体符号。显式传入 `--candidate-id` 标识候选。`--lto` 审计最终链接后的基准，不代表实际消费者的 LTO 验收。
 - 构建目录含 ELF/BIN、编译命令、快照和 SHA256、链接映射、依赖审计及机器用 manifest。`--skip-audit` 只让审计失败的镜像保留下来，不能把失败改为通过；未冻结的语料和审计失败的构建只用于诊断。
 - LTO 依赖自动审计只是筛查。验收须逐格检查最终 ELF：`rdcycle` 确实包围实际目标调用；延迟路径从返回寄存器经过桥接写回下次调用的 ABI 实参并跨回边，不能只有一条未被消费的同源 `vfsub`；吞吐路径的实参从独立种子加载而不是上一次调用的结果。找不到明确计时边界、返回到实参的数据流或独立种子加载，不能仅凭自动审计成功签收。
 
@@ -62,15 +61,14 @@ python3 -B "$S/paired_parse.py" --run "$RUN" --out "$ANALYSIS"
 ```sh
 python3 -B "$S/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
-  --dramsim3-ini "$DRAM_INI" --functions sin,exp \
-  --probes m1_scalable_unmasked,m1_auto --profile fast --jobs 4 \
-  --output "$OUT" --pair-check --timeout 2h
+  --dramsim3-ini "$DRAM_INI" --functions logf \
+  --probes m1_scalable_unmasked --math-archive "$ARCHIVE" --candidate-id "$CANDIDATE" \
+  --profile fast --output "$OUT"
 ```
 
 - `--profile fast`：`K=1`、仍取 8 轮（稳态窗不少于 5 个）。`R` 交给构建器的 `--timing-repeat auto`：先用一个不计入正式轮次的预测窗按 40,000 周期目标自选 `R`，所以实现变快变慢都不用手工调参；`--profile full` 即 `K=1,2` 的正式档。
-- `--pair-check` 打印自动向量化链相对手写链的差，用于确认两套调用方式仍然一致。
+- 并发池默认 64、单镜像超时默认 24 小时，不需要为了“降噪”调小；日志打印峰值并发并写 `concurrency.tsv`。`--probes` 的可用名由注册的函数族决定：binary32 家族用 `m1`–`m8_scalable_unmasked`，`m1_auto` 只对历史 binary64 自动链有效。
 - 门限：`quality=eligible`、最短窗 ≥20,000 cycles、稳态窗 ≥5、样本 CV ≤1%；任一不满足则以非零状态退出并在 `summary.csv` 的 `gate` 列写明原因。
 - `summary.csv` 每行一个 `(函数, 探针, K)`：`mean_cycles_per_call` 单次调用平均周期、`min_window_cycles` 最短窗、`sample_cv`、`quality`、`gate`。
-- 已验证的档位等效性：手写链与正式档差 ≤0.03%；自动向量化链在 `exp` 差 +0.03%，但 `sin` 自动链实测有约 0.8% 的运行间波动（同 `R=5`、同 42k 窗口两轮给出 132.7500 与 131.7500），所以自动链的误差承诺是 ≤1%，手写链 ≤0.03%。NEMU 预检每镜像单独进程执行，因为参考模型在同一进程内不能重复运行。
 
 历史闭环延迟（`LAT_*`）见[历史延迟与扩展方法](INTEGRATION.zh.md)。

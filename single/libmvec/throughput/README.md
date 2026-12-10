@@ -155,6 +155,8 @@ python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
   steady S 轮平均窗口周期 ÷ R ÷ (N·K)；控制列（`rdcycle`/`empty`/`copy`）不作为吞吐。
 - 门限：root 7 个 steady 窗口、每个 ≥20,000 原始周期、CV ≤1%、运行与测量状态均为 passed；
   任一不满足则非零退出，并在 `summary.csv` 的 `gate` 列写明原因。
+- `--math-archive <候选归档.a>` 透传给 `build.py` 的显式归档链，按 (函数, 模式) 每格链接一个
+  候选归档；与 `--split-modes` 组合时按归档入口符号逐格放行，缺格点名具体符号。
 - `--pair-check` 打印自动向量化相对直接调用的差（`auto_mN` vs `direct_mN`），用于确认两套调用路径仍一致。
 - NEMU 预检每镜像独立进程执行（参考模型在同一进程内不能重复运行），并按清单 `required_markers` 判定。
 - 墙钟下限由仿真器启动决定，不由窗口长度决定：SoC 启动约 64–70 万周期、gsim 约 1,000–1,400

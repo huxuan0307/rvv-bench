@@ -5,13 +5,13 @@
 而不是所有用例之和。``--profile fast`` 把每个窗口压到刚过协议下限
 （K=1、固定 R、仍是 8 个稳态窗口），墙钟约为 ``full`` 的 1/4。
 
-用途：libmvec 实现迭代时判断「这一版能不能接受」，以及自动向量化链与手写链
-是否仍然一致（``--pair-check``）。正式证据仍用 ``--profile full`` 复核。
+用途：libmvec 实现迭代时判断「这一版能不能接受」。正式证据仍用 ``--profile full``
+复核；``--pair-check`` 只对历史 binary64 自动链有意义，不用于 binary32 家族。
 
-最小命令：
+最小命令（``--functions`` 必填，不隐式选函数）：
   iterate_paired.py --prefix /工具链 --data-dir DATA --header-sha-file SHA \\
     --emu GSIM --reference REF.SO --dramsim3-ini dram.ini \\
-    --functions sin,exp --probes m1_scalable_unmasked,m1_auto \\
+    --functions <函数>,<函数> --probes m1_scalable_unmasked \\
     --profile fast --output OUT
 
 并发证据：GSIM 批次完成后打印 PEAK_CONCURRENCY 并写 OUT/concurrency.tsv。
@@ -35,6 +35,10 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from function_registry import (  # noqa: E402
+    PAIRED_FUNCTIONS as REGISTERED_PAIRED_FUNCTIONS,
+)
 REPO = HERE.parents[1]
 PY = sys.executable
 
@@ -81,10 +85,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument('--emu', required=True, help='动态链接的 gsim 可执行文件')
     ap.add_argument('--reference', required=True, help='DiffTest 参考共享库')
     ap.add_argument('--dramsim3-ini', required=True, help='DRAMSim3 配置')
-    ap.add_argument('--functions', default='sin,exp',
-                    help='逗号分隔的函数名（配对支持的函数）')
-    ap.add_argument('--probes', default='m1_scalable_unmasked,m1_auto',
-                    help='逗号分隔的探针名；可用 m1_auto 表示自动向量化链')
+    ap.add_argument('--functions', required=True,
+                    help='逗号分隔的函数名（必填，不隐式选函数）；已注册：'
+                         + ','.join(REGISTERED_PAIRED_FUNCTIONS))
+    ap.add_argument('--probes', default='m1_scalable_unmasked',
+                    help='逗号分隔的探针名；binary32 VLA-nomask 家族用 '
+                         'm1/m2/m4/m8_scalable_unmasked')
     ap.add_argument('--math-archive', default=None,
                     help='把该静态库作为被测向量归档链接进来（默认用安装前缀里的 '
                          'libmvec.a）；清单会记录它的 sha256')
@@ -285,8 +291,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.jobs < 1:
         raise SystemExit('--jobs 必须 ≥ 1')
-    functions = [name for name in args.functions.split(',') if name.strip()]
-    probes = [name for name in args.probes.split(',') if name.strip()]
+    functions = [name.strip() for name in args.functions.split(',') if name.strip()]
+    # 用户要求显式函数名：空列表与未注册名在创建输出目录前就失败，不能写出空成功结果。
+    if not functions:
+        raise SystemExit('--functions 不能为空：必须显式给出已注册函数名')
+    unknown = [name for name in functions if name not in REGISTERED_PAIRED_FUNCTIONS]
+    if unknown:
+        raise SystemExit(f'unknown function(s): {unknown}; registered: '
+                         f'{",".join(REGISTERED_PAIRED_FUNCTIONS)}')
+    if len(set(functions)) != len(functions):
+        raise SystemExit('--functions 不能重复：同一 (函数, 探针) 会并发写同一镜像')
+    probes = [name.strip() for name in args.probes.split(',') if name.strip()]
     out = Path(args.output)
     if out.exists():
         raise SystemExit(f'--output 已存在: {out}')

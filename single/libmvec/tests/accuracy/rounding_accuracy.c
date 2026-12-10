@@ -190,7 +190,7 @@ static void call(unsigned iface,unsigned m,unsigned rm,char kind,size_t id,size_
    the values and the effective running version. */
 typedef struct{const char *tag;bits_t bits;}directed_named_t;
 /* The tag names only identify the input; the expected fflags come from the
-   MPFR truth class (_expf_required_flags), never from the tag spelling.  The
+   MPFR truth class (_cell_required_flags), never from the tag spelling.  The
    0x42b17217/0x42b17218 pair straddles the overflow threshold: the former must
    still be finite NX and the latter OF|NX, both decided by the verifier.  The
    0xc2aeac4f/0xc2aeac50 pair straddles the smallest-normal output boundary

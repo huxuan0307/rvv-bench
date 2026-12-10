@@ -1,0 +1,707 @@
+{
+  "schema": 1,
+  "comment": "Single source of per-function capabilities for the libmvec harness. scripts and host tests must select by role or capability and must not carry function-name literals. See registry/README.md for field semantics and invariants.",
+  "order": [
+    "log",
+    "exp",
+    "sin",
+    "cos",
+    "pow",
+    "logf",
+    "expf",
+    "sinf",
+    "cosf",
+    "powf",
+    "log10",
+    "atan",
+    "atan2",
+    "acos"
+  ],
+  "gate_order": [
+    "sin",
+    "cos",
+    "log",
+    "logf",
+    "exp",
+    "expf",
+    "pow"
+  ],
+  "roles": {
+    "cell_baseline": "cosf",
+    "cell_directed": "expf",
+    "cell_peer": "logf",
+    "candidate": "cosf",
+    "candidate_alt": "expf",
+    "paired": "cosf",
+    "paired_peer": "logf"
+  },
+  "legacy_archive_unit_paths": {
+    "expvec_data": "kernels/exp/expvec_data.c",
+    "logvec_data": "kernels/log/logvec_data.c",
+    "logfvec_data": "kernels/logf/logfvec_data.c",
+    "powfvec_data": "kernels/powf/powfvec_data.c",
+    "trigvec_data": "kernels/common/trigvec_data.c",
+    "sincosfvec_data": "kernels/common/sincosfvec_data.c",
+    "expfvec_data": "kernels/common/expfvec_data.c"
+  },
+  "functions": [
+    {
+      "name": "log",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      },
+      "gate": {
+        "fixture": {
+          "header": "log-unit.h",
+          "count": 104965,
+          "limit": 1,
+          "sha256": "e07f8f882e82a1000fe2e785199bf0ebba2872e1f6a900decb0ccd2217b5e208"
+        },
+        "count_macro": "UNIT_COUNT",
+        "limit_macro": "UNIT_ULP_LIMIT",
+        "kind": 2,
+        "single": false,
+        "binary": false,
+        "semantic_unit": "logvec_safe_unit.c",
+        "semantic_section": "unit_double",
+        "group": "unit",
+        "array_case": true,
+        "nx_case": true,
+        "log_input": true,
+        "cos_case": false,
+        "oracle_x": "unit_input",
+        "oracle_ref": "unit_reference",
+        "physical_unit": "logvec_safe_unit.c",
+        "semantic_pairs": 24
+      },
+      "legacy_archive": {
+        "units": [
+          "log_m1",
+          "log_m2",
+          "logvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "exp",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      },
+      "gate": {
+        "fixture": {
+          "header": "exp-unit.h",
+          "count": 102039,
+          "limit": 1,
+          "sha256": "86b1414a952b04f5e30f62ba78e441dfc11b51f83a3fa65889c84e354cf64274"
+        },
+        "count_macro": "UNIT_COUNT",
+        "limit_macro": "UNIT_ULP_LIMIT",
+        "kind": 4,
+        "single": false,
+        "binary": false,
+        "semantic_unit": "batch01_unit.c",
+        "semantic_section": "unit_double",
+        "group": "unit",
+        "array_case": true,
+        "nx_case": true,
+        "log_input": false,
+        "cos_case": false,
+        "oracle_x": "unit_input",
+        "oracle_ref": "unit_reference",
+        "physical_unit": "batch01_unit.c",
+        "semantic_pairs": 23
+      },
+      "legacy_archive": {
+        "units": [
+          "exp_m1",
+          "exp_m2",
+          "expvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "sin",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      },
+      "gate": {
+        "fixture": {
+          "header": "trigvec-unit-data.h",
+          "count": 103084,
+          "limit": 1,
+          "sha256": "247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d"
+        },
+        "count_macro": "TRIG_UNIT_COUNT",
+        "limit_macro": "TRIG_UNIT_ULP_LIMIT",
+        "kind": 1,
+        "single": false,
+        "binary": false,
+        "semantic_unit": "trigvec_unit.c",
+        "semantic_section": "trig",
+        "group": "trig",
+        "array_case": true,
+        "nx_case": true,
+        "log_input": false,
+        "cos_case": false,
+        "oracle_x": "trig_unit_input",
+        "oracle_ref": "trig_unit_{function}",
+        "physical_unit": "trigvec_unit.c",
+        "semantic_pairs": 28
+      },
+      "legacy_archive": {
+        "units": [
+          "sin_m1",
+          "sin_m2",
+          "trigvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "cos",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      },
+      "gate": {
+        "fixture": {
+          "header": "trigvec-unit-data.h",
+          "count": 103084,
+          "limit": 1,
+          "sha256": "247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d"
+        },
+        "count_macro": "TRIG_UNIT_COUNT",
+        "limit_macro": "TRIG_UNIT_ULP_LIMIT",
+        "kind": 1,
+        "single": false,
+        "binary": false,
+        "semantic_unit": "trigvec_unit.c",
+        "semantic_section": "trig",
+        "group": "trig",
+        "array_case": true,
+        "nx_case": true,
+        "log_input": false,
+        "cos_case": true,
+        "oracle_x": "trig_unit_input",
+        "oracle_ref": "trig_unit_{function}",
+        "physical_unit": "trigvec_unit.c",
+        "semantic_pairs": 28
+      },
+      "legacy_archive": {
+        "units": [
+          "cos_m1",
+          "cos_m2",
+          "trigvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "pow",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": true,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      },
+      "gate": {
+        "fixture": {
+          "header": "powvec_unit_data.h",
+          "count": 124238,
+          "limit": 1,
+          "sha256": "a4dbbb9daea603282f8f4df2734cf18e1075fc5adaff02c2a4fb7e5ff187898e"
+        },
+        "count_macro": "POWVEC_UNIT_COUNT",
+        "limit_macro": "POWVEC_UNIT_ULP_LIMIT",
+        "kind": 6,
+        "single": false,
+        "binary": true,
+        "semantic_unit": "powvec_target_unit.c",
+        "semantic_section": "pow",
+        "group": "pow",
+        "array_case": true,
+        "nx_case": true,
+        "log_input": false,
+        "cos_case": false,
+        "oracle_x": "powvec_unit_x",
+        "oracle_ref": "powvec_unit_reference",
+        "physical_unit": "powvec_target_unit.c",
+        "semantic_pairs": 30
+      },
+      "legacy_archive": {
+        "units": [
+          "pow_m1",
+          "pow_m2"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "logf",
+      "sew": 32,
+      "lmuls": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": true,
+        "f32": true,
+        "latency_only": true,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": true,
+        "legacy": false,
+        "extra": false
+      },
+      "cell": {
+        "fixture": {
+          "header": "logf-unit.h",
+          "count": 100608,
+          "limit": 2,
+          "sha256": "a4d24848f4f0b528873a012b62f93e3b9100ac5f0b58e67d8716191c8539cd04"
+        },
+        "count_macro": "UNIT_COUNT",
+        "x_array": "unit_input",
+        "ref_array": "unit_reference",
+        "manifest": null,
+        "semantics": null,
+        "hard_gate": true,
+        "state_model": "log",
+        "semantic_model": "default",
+        "truth": "log"
+      },
+      "gate": {
+        "fixture": {
+          "header": "logf-unit.h",
+          "count": 101385,
+          "limit": 3,
+          "sha256": "f5f37d8873c667f8e3a0c8c3576c1c93535695b04069ee352d6f16fbbe7ce1d1"
+        },
+        "count_macro": "UNIT_COUNT",
+        "limit_macro": "UNIT_LIMIT",
+        "kind": 3,
+        "single": true,
+        "binary": false,
+        "semantic_unit": "batch01_unit.c",
+        "semantic_section": "unit_single",
+        "group": "unit",
+        "array_case": true,
+        "nx_case": true,
+        "log_input": true,
+        "cos_case": false,
+        "oracle_x": "unit_input",
+        "oracle_ref": "unit_reference",
+        "physical_unit": "batch01_unit.c",
+        "semantic_pairs": 25
+      },
+      "legacy_archive": {
+        "units": [
+          "logf_m1",
+          "logf_m2",
+          "logfvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "expf",
+      "sew": 32,
+      "lmuls": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": true,
+        "f32": true,
+        "latency_only": true,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": true,
+        "legacy": false,
+        "extra": false
+      },
+      "cell": {
+        "fixture": {
+          "header": "expf-unit.h",
+          "count": 100608,
+          "limit": 2,
+          "sha256": "d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106"
+        },
+        "count_macro": "UNIT_COUNT",
+        "x_array": "unit_input",
+        "ref_array": "unit_reference",
+        "manifest": null,
+        "semantics": null,
+        "hard_gate": true,
+        "state_model": "exp",
+        "semantic_model": "exp",
+        "truth": "exp"
+      },
+      "gate": {
+        "fixture": {
+          "header": "expf-unit.h",
+          "count": 100608,
+          "limit": 2,
+          "sha256": "d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106"
+        },
+        "count_macro": "UNIT_COUNT",
+        "limit_macro": "UNIT_LIMIT",
+        "kind": 5,
+        "single": true,
+        "binary": false,
+        "semantic_unit": "batch01_unit.c",
+        "semantic_section": "unit_single",
+        "group": "unit",
+        "array_case": true,
+        "nx_case": true,
+        "log_input": false,
+        "cos_case": false,
+        "oracle_x": "unit_input",
+        "oracle_ref": "unit_reference",
+        "physical_unit": "batch01_unit.c",
+        "semantic_pairs": 25
+      },
+      "legacy_archive": {
+        "units": [
+          "expf_m1",
+          "expf_m2"
+        ],
+        "exp_hot": true
+      }
+    },
+    {
+      "name": "sinf",
+      "sew": 32,
+      "lmuls": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": true,
+        "gcc_abi": false
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      },
+      "legacy_archive": {
+        "units": [
+          "sinf_m1",
+          "sinf_m2",
+          "sincosfvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "cosf",
+      "sew": 32,
+      "lmuls": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": true,
+        "gcc_abi": false
+      },
+      "latency": {
+        "paired": true,
+        "f32": true,
+        "latency_only": true,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": true,
+        "legacy": false,
+        "extra": false
+      },
+      "cell": {
+        "fixture": {
+          "header": "cosf-accuracy-corpus.h",
+          "count": 8192,
+          "limit": 0,
+          "sha256": "b45403b56fe43888ce42de3b88fe63a5345b5b709d407fd1817b2c8d45ba1376"
+        },
+        "count_macro": "COSF_ACCURACY_COUNT",
+        "x_array": "input_bits",
+        "ref_array": "reference_bits",
+        "manifest": "cosf-accuracy-manifest.csv",
+        "semantics": "cosf-semantics.h",
+        "hard_gate": false,
+        "state_model": "cos",
+        "semantic_model": "default",
+        "truth": "cos"
+      },
+      "legacy_archive": {
+        "units": [
+          "cosf_m1",
+          "cosf_m2",
+          "sincosfvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "powf",
+      "sew": 32,
+      "lmuls": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "build": {
+        "perf": true,
+        "binary": true,
+        "new_only": true,
+        "gcc_abi": false
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      },
+      "legacy_archive": {
+        "units": [
+          "powf_m1",
+          "powf_m2",
+          "powfvec_data",
+          "expfvec_data"
+        ],
+        "exp_hot": false
+      }
+    },
+    {
+      "name": "log10",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      }
+    },
+    {
+      "name": "atan",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      }
+    },
+    {
+      "name": "atan2",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": true,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      }
+    },
+    {
+      "name": "acos",
+      "sew": 64,
+      "lmuls": [
+        1,
+        2
+      ],
+      "build": {
+        "perf": true,
+        "binary": false,
+        "new_only": false,
+        "gcc_abi": true
+      },
+      "latency": {
+        "paired": false,
+        "f32": false,
+        "latency_only": false,
+        "auto": false
+      },
+      "accuracy": {
+        "cell": false,
+        "legacy": false,
+        "extra": false
+      }
+    }
+  ]
+}

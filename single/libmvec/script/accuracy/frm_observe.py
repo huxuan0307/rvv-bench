@@ -19,7 +19,11 @@ HARNESS = HERE.parents[1]
 ROOT = HARNESS.parents[1]
 ABI = HARNESS / 'tests/abi'
 RUNTIME = HARNESS / 'runtime'
-FUNCTIONS = ('log', 'exp', 'expf', 'logf', 'pow', 'sin', 'cos')
+sys.path.insert(0, str(HERE.parent))
+from function_registry import (  # noqa: E402
+    GATE_FUNCTIONS, capability, entry_symbol, function_sew)
+# The FRM observer covers the gated accuracy families; the registry owns the set.
+FUNCTIONS = GATE_FUNCTIONS
 CASE_KEYS = ('fn', 'iface', 'm', 'rm', 'seed', 'pattern', 'shape')
 VALUE_KEYS = CASE_KEYS + ('lane',)
 DATE_DIR = re.compile(r'\d{8}[-_]\d{6}')
@@ -115,7 +119,7 @@ def parse_observation(stdout, stderr, commands, function, *, legacy_vlenb=None):
         vlenb = legacy_vlenb
     else:
         raise ValueError('缺少 VLENB 配置；旧日志须显式给出 --legacy-vlenb')
-    width = 4 if function in ('expf', 'logf') else 8
+    width = 4 if function_sew(function) == 32 else 8
     if vlenb < 16 or vlenb > 2048 or vlenb & (vlenb - 1) or 4 * vlenb // width + 1 > 512:
         raise ValueError('非法或超出探针缓冲区的 VLENB')
     if len(completion) != 1 or completion[0].get('status') != 'pass' or completion[0].get('failed') != '0':
@@ -278,9 +282,9 @@ def build_run(args):
     cc('tls-anchor', RUNTIME/'tls_anchor.c', build/'tls_anchor.o')
     cc('nx-probe', ABI/'nx_probe.S', build/'nx_probe.o')
     f = args.function
-    suffix = 'vv' if f == 'pow' else 'v'
-    defs = [f'-DFUNC={f}', f'-DSINGLE={int(f in ("logf", "expf"))}', f'-DBINARY={int(f == "pow")}',
-            f'-DNX1=_ZGV1Nx{suffix}_{f}', f'-DNX2=_ZGV2Nx{suffix}_{f}',
+    defs = [f'-DFUNC={f}', f'-DSINGLE={int(function_sew(f) == 32)}',
+            f'-DBINARY={int(capability(f)["build"]["binary"])}',
+            f'-DNX1={entry_symbol(f, 1)}', f'-DNX2={entry_symbol(f, 2)}',
             f'-DARRAY1={f}vec_m1', f'-DARRAY2={f}vec_m2']
     cc('driver', ABI/'direct_frm_probe.c', build/'driver.o', defs)
     elf, binary = build/'frm.elf', build/'frm.bin'

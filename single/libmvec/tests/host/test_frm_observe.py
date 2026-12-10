@@ -22,6 +22,11 @@ def _load_script(name, relative):
     return module
 
 o = _load_script('frm_observe', 'accuracy/frm_observe.py')
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'script'))
+import function_registry as registry  # noqa: E402
+
+# 单精度示例函数由注册表给出。
+PEER = registry.role('cell_peer')
 
 
 GOOD = '[src/cpu] nemu: HIT GOOD TRAP at pc = 0x80000122\n'
@@ -30,8 +35,8 @@ COMMANDS = [dict(label='nemu', status='0')]
 
 def sample(function='log', *, config=True, vlenb=16, wrong_length=False, wrong_inputs=False):
     rows = [f'FRM_CONFIG fn={function} vlenb={vlenb}'] if config else []
-    inputs = o.INPUT32 if function in ('expf', 'logf') else o.INPUT64
-    width = 4 if function in ('expf', 'logf') else 8
+    inputs = o.INPUT32 if registry.function_sew(function) == 32 else o.INPUT64
+    width = registry.function_sew(function) // 8
     count = 0
     for iface in range(2):
         for m in (1, 2):
@@ -71,7 +76,7 @@ class Tests(unittest.TestCase):
                                          sum(r['state_diff'] for r in rows),sum(r['value_diff'] for r in rows)))
 
     def test_single_precision_patterns(self):
-        cases,values,vlenb=self.parse(sample('logf'), 'logf')
+        cases,values,vlenb=self.parse(sample(PEER), PEER)
         self.assertEqual((1920,12160,16),(len(cases),len(values),vlenb))
 
     def test_changed_output_recorded(self):

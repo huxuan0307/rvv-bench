@@ -24,6 +24,11 @@ def _load_script(name, relative):
     return module
 
 r = _load_script('rounding_accuracy', 'accuracy/rounding_accuracy.py')
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'script'))
+import function_registry as registry  # noqa: E402
+
+# 需要 directed 硬门的 f32 单格函数由注册表给出。
+CELL = registry.role('cell_directed')
 
 
 class MetricTests(unittest.TestCase):
@@ -86,8 +91,8 @@ class MetricTests(unittest.TestCase):
   self.assertTrue(r.gate_exceeded('pow','array',0x80000000,0,32,1))
   self.assertFalse(r.gate_exceeded('pow','array',0x7fc00001,0x7fc00002,32,1))
   self.assertTrue(r.gate_exceeded('pow','array',0x3f800000,0x7fc00002,32,1))
-  self.assertFalse(r.gate_exceeded('expf','array',0x80000000,0,32,2))
-  self.assertTrue(r.gate_exceeded('expf','Nx',0x80000000,0,32,2))
+  self.assertFalse(r.gate_exceeded(CELL,'array',0x80000000,0,32,2))
+  self.assertTrue(r.gate_exceeded(CELL,'Nx',0x80000000,0,32,2))
 
  def test_nx_padding_and_array_grouping(self):
   corpus=(array.array('Q',range(263)),None,array.array('Q',range(263)))
@@ -111,7 +116,7 @@ class MetricTests(unittest.TestCase):
    with self.assertRaises(ValueError):r.sample_count('log',n)
 
 
-def synthetic(fn='expf',damage=None,samples=None):
+def synthetic(fn=CELL,damage=None,samples=None):
  corpus=(array.array('I',[0x3f000000,0x3f800000,0x40000000]),None,array.array('I',[0x3f000000,0x3f800000,0x40000000]))
  sem=[(0,0),(0x80000000,0)];vlenb=16
  count=3 if samples is None else samples
@@ -140,8 +145,8 @@ class ParserTests(unittest.TestCase):
   lanes=io.StringIO();groups=io.StringIO();lw=csv.writer(lanes);gw=csv.DictWriter(groups,fieldnames=r.GROUP_FIELDS);stats=[];paired=[]
   with tempfile.TemporaryDirectory() as temp:
    path=Path(temp)/'uart';path.write_text(text)
-   with mock.patch.object(r,'oracle',return_value=corpus), mock.patch.object(r,'semantics',return_value=(Path('fake'),sem)), mock.patch.dict(r.FIXTURES,{'expf':('x',3,2,'fake')}):
-    result=r.analyze_function('expf',path,Path(temp),lw,gw,stats,paired,8,samples=samples)
+   with mock.patch.object(r,'oracle',return_value=corpus), mock.patch.object(r,'semantics',return_value=(Path('fake'),sem)), mock.patch.dict(r.FIXTURES,{CELL:('x',3,2,'fake')}):
+    result=r.analyze_function(CELL,path,Path(temp),lw,gw,stats,paired,8,samples=samples)
   return result,list(csv.reader(io.StringIO(lanes.getvalue()))),stats,paired
 
  def test_sampled_rne_coverage_and_mismatch(self):
@@ -247,9 +252,9 @@ class ParserTests(unittest.TestCase):
     d=root/name;d.mkdir()
     with gzip.open(d/'lanes.csv.gz','wt',encoding='ascii',newline='') as f:
      w=csv.writer(f);w.writerow(r.LANE_FIELDS)
-     w.writerow(['expf','array','1','C0','0','3f800000','',y,'3f800000','0'])
+     w.writerow([CELL,'array','1','C0','0','3f800000','',y,'3f800000','0'])
     for filename in ('groups.csv.gz','summary.csv','paired.csv','coverage.csv','execution.csv'):(d/filename).write_bytes(filename.encode())
-    values=dict(run_role=role,archive_sha256=archive,functions='expf',environment_sha256='e'*64,observer_sha256=observer)
+    values=dict(run_role=role,archive_sha256=archive,functions=CELL,environment_sha256='e'*64,observer_sha256=observer)
     for key,filename in (('lanes','lanes.csv.gz'),('groups','groups.csv.gz'),('summary','summary.csv'),('paired','paired.csv'),('coverage','coverage.csv'),('execution','execution.csv')):
      values[key+'_sha256']=r.sha(d/filename)
     r.csv_write(d/'COMPLETE.csv',('role','value'),[dict(role=k,value=v) for k,v in values.items()])
@@ -273,14 +278,14 @@ class ParserTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as temp:
    p=Path(temp);(p/'logs').mkdir();(p/'tmp').mkdir()
    archive=p/'a';archive.write_bytes(b'a');binary=p/'b';binary.write_bytes(b'b');nemu=p/'n';nemu.write_bytes(b'n');elf=p/'e';elf.write_bytes(b'e')
-   out=p/'logs/nemu-expf.stdout';out.write_text('pretend HIT GOOD TRAP')
-   err=p/'logs/nemu-expf.stderr';err.write_text('')
-   ids=[dict(role=k,path=str(path),sha256=r.sha(path)) for k,path in [('archive',archive),('binary-expf',binary),('staged-expf',binary),('nemu',nemu),('elf-expf',elf)]]
-   commands=[dict(label='nemu-expf',status='0',command=f'{nemu} -b --max-instr=100 {binary}',cwd=str(p),stdout=str(out),stderr=str(err),tmpdir=str(p/'tmp/nemu-expf'),wall_ns='1234000')]
+   out=p/f'logs/nemu-{CELL}.stdout';out.write_text('pretend HIT GOOD TRAP')
+   err=p/f'logs/nemu-{CELL}.stderr';err.write_text('')
+   ids=[dict(role=k,path=str(path),sha256=r.sha(path)) for k,path in [('archive',archive),(f'binary-{CELL}',binary),(f'staged-{CELL}',binary),('nemu',nemu),(f'elf-{CELL}',elf)]]
+   commands=[dict(label=f'nemu-{CELL}',status='0',command=f'{nemu} -b --max-instr=100 {binary}',cwd=str(p),stdout=str(out),stderr=str(err),tmpdir=str(p/f'tmp/nemu-{CELL}'),wall_ns='1234000')]
    def save_digests():
     for name,path in (('stdout',out),('stderr',err)):
      commands[0][name+'_bytes']=str(path.stat().st_size);commands[0][name+'_sha256']=r.sha(path)
-   def status(cap=100): return r.clean_status(p,'expf',ids,commands,cap)
+   def status(cap=100): return r.clean_status(p,CELL,ids,commands,cap)
    good='nemu: HIT GOOD TRAP at pc = 0x80000000\nhost time spent = 1,220 us\ntotal guest instructions = 99\n'
    for text in ('pretend HIT GOOD TRAP',good.splitlines()[0]+'\n',good+good,
                 'ERROR heap exhausted\n'+good,good.replace('99','100'),
@@ -290,7 +295,7 @@ class ParserTests(unittest.TestCase):
      out.write_text(text);save_digests()
      with self.assertRaises(ValueError):status()
    out.write_text(good);save_digests()
-   self.assertEqual(status(),(err,dict(function='expf',max_instr=100,guest_instructions=99,
+   self.assertEqual(status(),(err,dict(function=CELL,max_instr=100,guest_instructions=99,
                                       nemu_host_us=1220,wall_ns=1234000,uart_bytes=0)))
    with self.assertRaises(ValueError):status(101)
    with self.assertRaises(ValueError):status(r.MAX_INSTR+1)

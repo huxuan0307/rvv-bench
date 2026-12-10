@@ -41,8 +41,7 @@ WIDE_BATCH_FUNCTIONS = ('log', 'exp')
 PHASES = {'first': 1, 'warmup': 2, 'steady': 7}
 PLAN_PHASE_ORDER = ('first', 'warmup', 'steady')
 ROUND_BASE = {'first': 0, 'warmup': 1, 'steady': 3}
-PERF_FUNCTIONS = ('log', 'exp', 'sin', 'cos', 'pow', 'logf', 'expf',
-                  'sinf', 'cosf', 'powf', 'log10', 'atan', 'atan2', 'acos')
+from function_registry import PERF_FUNCTIONS  # noqa: E402
 BINARY_FUNCTIONS = ('pow', 'powf', 'atan2')
 U64_MAX = (1 << 64) - 1
 # 计时窗口质量标准（见 throughput/README.md）。

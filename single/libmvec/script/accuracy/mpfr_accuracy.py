@@ -53,25 +53,39 @@ FIELDS = ("function", "interface", "lmul", "sample_id", "frm", "x_bits", "z_bits
 # selection metadata; y_bits is the first atan2 operand, x_bits the second.
 CORPUS_FIELDS = ("function", "idx", "class", "y_bits", "x_bits")
 MODES = ("RNE", "RTZ", "RDN", "RUP", "RMM")
-# The registered binary32 families (cosf, expf, logf) and all per-function lists
-# come from the one registry module instead of being copied into this analyzer.
+# The registered binary32 families and all per-function lists come from the one
+# registry module instead of being copied into this analyzer.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from function_registry import (  # noqa: E402
     ACCURACY_CELL_FUNCTIONS,
     ACCURACY_EXTRA_FUNCTIONS,
     ACCURACY_LEGACY_FUNCTIONS,
+    CELL_CORPUS as REGISTRY_CELL_CORPUS,
+    CELL_CORPUS_ARRAYS as REGISTRY_CELL_CORPUS_ARRAYS,
+    CELL_CORPUS_MANIFEST as REGISTRY_CELL_CORPUS_MANIFEST,
+    CELL_CORPUS_SEMANTICS as REGISTRY_CELL_CORPUS_SEMANTICS,
+    CELL_DIRECTED_FUNCTIONS as REGISTRY_CELL_DIRECTED_FUNCTIONS,
+    CELL_HARD_GATE as REGISTRY_CELL_HARD_GATE,
+    CELL_LMULS as REGISTRY_CELL_LMULS,
+    CELL_MANIFEST as REGISTRY_CELL_MANIFEST,
+    CELL_SEMANTICS as REGISTRY_CELL_SEMANTICS,
+    CELL_SEMANTIC_MODEL as REGISTRY_CELL_SEMANTIC_MODEL,
+    CELL_STATE_MODEL as REGISTRY_CELL_STATE_MODEL,
+    CELL_TRUTH as REGISTRY_CELL_TRUTH,
+    ROLES,
+    function_sew,
 )
 FUNCTIONS = ACCURACY_LEGACY_FUNCTIONS
 EXTRA_FUNCTIONS = ACCURACY_EXTRA_FUNCTIONS
 CELL_FUNCTIONS = ACCURACY_CELL_FUNCTIONS
 ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
 # Registration of the true-value MPFR entry point per collected function name.
-# `cosf`/`expf`/`logf` are IEEE formats, not separate MPFR functions: the B32
-# Format carries the width and precision, so the oracles are mpfr_cos,
-# mpfr_exp and mpfr_log.
-TRUTH_SYMBOL = {"cosf": "cos", "expf": "exp", "logf": "log"}
+# The f32 cell families are IEEE formats, not separate MPFR functions: the B32
+# Format carries the width and precision, so each oracle is the registry's
+# truth symbol for that function.
+TRUTH_SYMBOL = dict(REGISTRY_CELL_TRUTH)
 # Two-real-operand functions: z_bits is the second operand (pow base/exp,
-# atan2 y/x).  The cosf-only baseline has none.
+# atan2 y/x).  The baseline cell has none.
 BINARY = ()
 # Frozen experiment identities, not inputs inferred from the current directory.
 # The cell path owns its corpus; no legacy UNIT is registered.
@@ -241,7 +255,8 @@ class MPFR:
             symbol = TRUTH_SYMBOL.get(name, name)
             args = [p, p, p, integer] if name in BINARY else [p, p, integer]
             self.ops[name] = bind("mpfr_" + symbol, args, integer)
-            # cosf/expf/logf bind to plain mpfr_cos/mpfr_exp/mpfr_log; expose
+            # The f32 cell families bind to the plain MPFR ops named by their
+            # truth symbol; expose
             # the alias without registering cos/exp/log as separate functions.
             if symbol != name:
                 self.ops[symbol] = self.ops[name]
@@ -624,7 +639,7 @@ def groups(reader, expected, modes=MODES):
         if key != current and key[3] in seen_ids:
             raise ValueError(f"group {key}: duplicate or non-contiguous sample_id")
         current = key
-        fmt = B32 if function in ("logf", "expf") else B64
+        fmt = B32 if function_sew(function) == 32 else B64
         try:
             x = parse_bits(row["x_bits"], fmt, "x_bits")
             z = parse_bits(row["z_bits"], fmt, "z_bits", optional=function not in BINARY)
@@ -661,7 +676,7 @@ def groups(reader, expected, modes=MODES):
 
 def analyze_group(mpfr, key, rows, precisions):
     function = key[0]
-    fmt = B32 if function in ("logf", "expf") else B64
+    fmt = B32 if function_sew(function) == 32 else B64
     x, z, ref, _ = rows["RNE"]
     inputs = (x, z) if function in BINARY else (x,)
     kinds = [ieee_kind(b, fmt) for b in inputs]
@@ -758,7 +773,7 @@ def write_reference_failure(stream, key, row, status):
         raise ValueError("invalid reference mismatch status")
     function, interface, lmul, sample_id = key
     x, z, reference, _ = row
-    fmt = B32 if function in ("logf", "expf") else B64
+    fmt = B32 if function_sew(function) == 32 else B64
     width = fmt.width // 4
     def bits(value):
         return "" if value is None else f"0x{value:0{width}x}"
@@ -969,7 +984,7 @@ def gate_analyse(reader, expected, oracles, mpfr, samples, threshold, precisions
 
     for key, rows in groups(reader, expected, modes=("RNE",)):
         function, interface, lmul, sample_id = key
-        fmt = B32 if function in ("logf", "expf") else B64
+        fmt = B32 if function_sew(function) == 32 else B64
         x, z, ref, got = rows["RNE"]
         kind = "corpus_C" if sample_id.startswith("C") else "semantic_S_unvalidated"
         if kind == "corpus_C":
@@ -1019,7 +1034,7 @@ def gate_analyse(reader, expected, oracles, mpfr, samples, threshold, precisions
             wid = verdict = category = upper = wx = wz = wg = ""
         else:
             _, sample_id, cert, x, z, got = worst
-            fmt = B32 if scope[0] in ("logf", "expf") else B64
+            fmt = B32 if function_sew(scope[0]) == 32 else B64
             wid, verdict, category = sample_id, cert.verdict, cert.category
             upper = "" if cert.upper is None else str(cert.upper)
             wx, wz, wg = _bits_text(x, fmt), _bits_text(z, fmt), _bits_text(got, fmt)
@@ -1303,7 +1318,7 @@ def generate_headers_cli(argv):
 
 
 # ---------------------------------------------------------------------------
-# Opt-in f32 VLA Nx cell gate (cosf, expf, logf).
+# Opt-in f32 VLA Nx cell gate (the registry's f32 cell families).
 #
 # Scope: one cell = (interface="Nx", LMUL in {1,2,4,8}, mask="unmasked").  The
 # installed archive exports only `_ZGV{m}Nxv_<fn>`, so masked and fixed-N cells
@@ -1319,10 +1334,17 @@ def generate_headers_cli(argv):
 CELL_THRESHOLDS = (Fraction(1), Fraction(7, 2))
 CELL_THRESHOLD_NAMES = ("1.0", "3.5")
 CELL_MASK = "unmasked"
-# The MPFR entry point each judged name is bound to.  `cosf`/`expf`/`logf` are
-# f32 formats, not separate MPFR functions, so the truth is plain
-# mpfr_cos/mpfr_exp/mpfr_log.
+# The MPFR entry point each judged name is bound to.  The f32 cell families are
+# formats, not separate MPFR functions, so the truth is the registry's truth
+# symbol for each name.
 CELL_MPFR_SYMBOL = {name: TRUTH_SYMBOL[name] for name in CELL_FUNCTIONS}
+CELL_BASELINE = ROLES['cell_baseline']
+CELL_DIRECTED = ROLES['cell_directed']
+CELL_HARD_GATE = REGISTRY_CELL_HARD_GATE
+CELL_DIRECTED_FUNCTIONS = REGISTRY_CELL_DIRECTED_FUNCTIONS
+CELL_LMULS = REGISTRY_CELL_LMULS
+CELL_STATE_MODEL = dict(REGISTRY_CELL_STATE_MODEL)
+CELL_SEMANTIC_MODEL = dict(REGISTRY_CELL_SEMANTIC_MODEL)
 # The collector fixes the semantic probe grid for cell runs: single-value
 # broadcast (so a call's aggregated fflags are attributable to one input) over
 # all four entering-VL states.
@@ -1333,33 +1355,19 @@ CELL_SEMANTIC_IVS = 4
 # -- SDK, emulator SHA, reference model, DRAM, VLEN -- and never the candidate
 # archive.  The archive hash belongs in the ELF_SHA256 line and in command.txt.
 CELL_IDENTITY_RE = re.compile(r"^[^@]+@(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})@[^@]+@[^@]+@vlen128$")
-CELL_CORPUS = {
-    "cosf": ("cosf-accuracy-corpus.h", 8192,
-             "b45403b56fe43888ce42de3b88fe63a5345b5b709d407fd1817b2c8d45ba1376"),
-    # Frozen expf unit corpus: the legitimate existing fixture of the legacy
-    # expf accuracy chain (100608 points, its own 2-ULP reference tolerance).
-    "expf": ("expf-unit.h", 100608,
-             "d70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106"),
-    # Frozen logf unit corpus: same unit-header count and 2-ULP reference
-    # tolerance as the expf fixture.
-    "logf": ("logf-unit.h", 100608,
-             "a4d24848f4f0b528873a012b62f93e3b9100ac5f0b58e67d8716191c8539cd04"),
-}
-# Frozen array names of the x/reference bit columns (the expf/logf unit corpora
-# use the legacy unit_input/unit_reference names).
-CELL_CORPUS_ARRAYS = {
-    "cosf": ("input_bits", "reference_bits"),
-    "expf": ("unit_input", "unit_reference"),
-    "logf": ("unit_input", "unit_reference"),
-}
-# Corpus-shipped side files.  cosf ships a manifest and its own semantic table;
-# expf/logf have neither, so their manifest is derived from the frozen header
-# and their semantic table comes from the frozen unit source (--semantics).
-CELL_CORPUS_MANIFEST = {"cosf": "cosf-accuracy-manifest.csv"}
-CELL_CORPUS_SEMANTICS = {"cosf": "cosf-semantics.h"}
-# Backwards-compatible names for the cosf corpus side files.
-CELL_MANIFEST = "cosf-accuracy-manifest.csv"
-CELL_SEMANTICS = "cosf-semantics.h"
+# 冻结的 f32 单格语料身份 (header, count, sha256) 与 x/ref 数组名来自注册表；
+# 语料自带的 2-ULP 参考容差只是历史参考，MPFR RNE 真值门仍独立现算。
+CELL_CORPUS = {name: tuple(spec) for name, spec in REGISTRY_CELL_CORPUS.items()}
+CELL_CORPUS_ARRAYS = {name: tuple(spec)
+                       for name, spec in REGISTRY_CELL_CORPUS_ARRAYS.items()}
+# Corpus-shipped side files: only some functions ship a manifest and their own
+# semantic table; the rest derive the manifest from the frozen header and take
+# the semantic table from the frozen unit source (--semantics).
+CELL_CORPUS_MANIFEST = dict(REGISTRY_CELL_CORPUS_MANIFEST)
+CELL_CORPUS_SEMANTICS = dict(REGISTRY_CELL_CORPUS_SEMANTICS)
+# Historical names for the baseline cell's corpus side files.
+CELL_MANIFEST = REGISTRY_CELL_MANIFEST
+CELL_SEMANTICS = REGISTRY_CELL_SEMANTICS
 CELL_MANIFEST_FIELDS = ("index", "x_bits", "reference_bits", "segment", "expected_kind",
                         "active", "source")
 CELL_COMPLETE_KEYS = ("run_role", "archive_sha256", "functions", "interfaces", "lmuls",
@@ -1368,7 +1376,7 @@ CELL_COMPLETE_KEYS = ("run_role", "archive_sha256", "functions", "interfaces", "
                       "groups_sha256", "coverage_sha256")
 CELL_LANE_FIELDS = ("function", "interface", "lmul", "sample_id", "frm", "x_bits",
                     "z_bits", "y_bits")
-# f32 单格（expf/logf）硬门的 directed 表格；由 rounding_accuracy.py analyze 从
+# 带 hard_gate 的 f32 单格 directed 表格；由 rounding_accuracy.py analyze 从
 # UART 独立导出。
 CELL_DIRECTED_FIELDS = ("function", "interface", "lmul", "tag", "case_id", "n",
                         "incoming_vl", "flags", "errno", "preset", "payload")
@@ -1397,8 +1405,9 @@ CELL_DIRECTED_MIXED = ("mixed_named", "mixed_named_reverse")
 def directed_contract_cases(lmul):
     """case_id -> (tag, expected x bits) fixed by the shared directed contract.
 
-    expf and logf use the same named bit patterns and per-LMUL length, so one
-    frozen table in tests/accuracy/rounding_accuracy.c defines both gates.
+    every hard-gate cell function uses the same named bit patterns and per-LMUL
+    length, so one frozen table in tests/accuracy/rounding_accuracy.c defines
+    all of them.
     """
     n = 4 * lmul
     cases = [(tag, [bits] * n) for tag, bits in CELL_DIRECTED_NAMED]
@@ -1569,7 +1578,8 @@ def check_cell_groups_digest(complete, path):
 def load_cell_directed(path, function=None):
     """Load and structurally validate the f32 directed hard-gate table.
 
-    The table is produced by expf and logf captures; cosf never writes one.
+    The table is produced by hard-gate cell captures; the baseline cell never
+    writes one.
     When ``function`` is given, every row must name that same function.
     """
     rows, header = _load_rows(path)
@@ -1583,8 +1593,9 @@ def load_cell_directed(path, function=None):
         if None in row or any(row.get(field) is None for field in CELL_DIRECTED_FIELDS):
             raise ValueError(f"directed.csv line {line}: malformed row")
         row_function = row["function"]
-        if row_function not in ("expf", "logf"):
-            raise ValueError(f"directed.csv line {line}: only expf/logf are supported")
+        if row_function not in CELL_DIRECTED_FUNCTIONS:
+            raise ValueError(f"directed.csv line {line}: only hard-gate cell "
+                             "functions are supported")
         if function is not None and row_function != function:
             raise ValueError(f"directed.csv line {line}: function {row_function!r} "
                              f"does not match {function!r}")
@@ -1646,7 +1657,7 @@ def load_cell_lanes(path, function, interfaces, lmuls, samples, total):
         if int(row["frm"]) != 0:
             continue  # only the RNE lane is judged
         if row["z_bits"]:
-            raise ValueError("unary cosf lanes must have an empty z_bits")
+            raise ValueError("unary cell lanes must have an empty z_bits")
         key = (interface, lmul, index)
         if key in lanes:
             raise ValueError(f"duplicate judged lane for {interface}/m{lmul}/C{index}")
@@ -1657,16 +1668,17 @@ def load_cell_lanes(path, function, interfaces, lmuls, samples, total):
     return lanes
 
 
-def cell_semantic_expect(x_bits, function="cosf"):
+def cell_semantic_expect(x_bits, function=CELL_BASELINE):
     """Expected (invalid_flag, domain_errno) for one f32 semantic input.
 
-    cosf (C99): cos(+-Inf) is a domain error (EDOM and NV); a signaling NaN
-    raises NV without EDOM; a quiet NaN and every finite input raise nothing.
-    expf: exp(+-Inf) is +Inf/+0 without NV, so only a signaling NaN raises NV,
-    and the vector entry never sets errno (range errors are flag-only here).
+    The baseline family (C99 cos-like): cos(+-Inf) is a domain error (EDOM and
+    NV); a signaling NaN raises NV without EDOM; a quiet NaN and every finite
+    input raise nothing.  The exp-like family: exp(+-Inf) is +Inf/+0 without
+    NV, so only a signaling NaN raises NV, and the vector entry never sets
+    errno (range errors are flag-only here).
     """
     kind = ieee_kind(x_bits, B32)
-    if function == "expf":
+    if CELL_SEMANTIC_MODEL[function] == "exp":
         if kind == "nan":
             return not (x_bits & (1 << (B32.frac - 1))), False
         return False, False
@@ -1684,20 +1696,21 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
     Per-call evidence only: fflags aggregate over the whole call, so the
     single-value semantic probes (one input broadcast across every lane) gate
     the flag contract, while corpus groups that mix inputs report flags and
-    errno as evidence. For expf/logf the Nx entry selects VLMAX internally even
-    when the caller enters with vl=0, so both semantic and corpus groups are
-    checked against the exact flag union of every lane (including replicated
-    padding lanes), with errno required to stay at its caller value. expf needs
-    the corpus x bits and MPFR precisions to classify its required flags; logf
-    needs only the corpus x bits because its flag set is closed-form. cosf
+    errno as evidence. For hard-gate cell functions the Nx entry selects VLMAX
+    internally even when the caller enters with vl=0, so both semantic and
+    corpus groups are checked against the exact flag union of every lane
+    (including replicated padding lanes), with errno required to stay at its
+    caller value. The exp-like family needs the corpus x bits and MPFR
+    precisions to classify its required flags; the log-like family needs only
+    the corpus x bits because its flag set is closed-form. The baseline cell
     keeps the historical vl=0 evidence path.
     """
     rows, header = _load_rows(path)
     missing = [field for field in CELL_GROUP_FIELDS if field not in header]
     if missing:
         raise ValueError("groups file is missing columns: " + ",".join(missing))
-    if function == "expf" and (mpfr is None or not precisions):
-        raise ValueError("expf state check requires MPFR precisions")
+    if CELL_STATE_MODEL[function] == "exp" and (mpfr is None or not precisions):
+        raise ValueError(f"{function} state check requires MPFR precisions")
     nsem = len(semantics)
     counts = {"groups": 0, "state_fail": 0, "flag_fail": 0, "flag_evidence": 0,
               "errno_evidence": 0, "flag_unresolved": 0, "vl_contract": 0}
@@ -1706,10 +1719,10 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
 
     def required_flags(x_bits):
         if x_bits not in flags_cache:
-            if function == "logf":
-                flags_cache[x_bits] = _logf_required_flags(x_bits)
+            if CELL_STATE_MODEL[function] == "log":
+                flags_cache[x_bits] = _cell_log_required_flags(x_bits)
             else:
-                flags_cache[x_bits] = _expf_required_flags(mpfr, x_bits, precisions)
+                flags_cache[x_bits] = _cell_required_flags(mpfr, x_bits, precisions)
         return flags_cache[x_bits]
 
     def check_call(flags, errno_value, xs, label):
@@ -1743,8 +1756,8 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
                             f"flags {flags} errno {errno_value}")
             continue
         if row["kind"] == "C":
-            if function not in ("expf", "logf"):
-                # A cosf corpus group mixes up to a full vector of inputs, so
+            if function not in CELL_HARD_GATE:
+                # A baseline corpus group mixes up to a full vector of inputs, so
                 # any lane may legitimately raise; record it as evidence, never
                 # as a failure. This historical behaviour is unchanged.
                 counts["flag_evidence"] += int(bool(flags))
@@ -1790,7 +1803,7 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
         index = group // CELL_SEMANTIC_IVS
         entering = group % CELL_SEMANTIC_IVS
         x = semantics[index][0]
-        if function in ("expf", "logf"):
+        if function in CELL_HARD_GATE:
             # The vector entry processes VLMAX lanes even when the caller enters
             # with vl=0, so the whole group's required flag union still applies.
             check_call(flags, errno_value, [x],
@@ -1798,7 +1811,8 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
             continue
         invalid = bool(flags & 16)
         if entering == 0:
-            # cosf's historical contract: vl=0 processes no element, so no flag
+            # The baseline cell's historical contract: vl=0 processes no
+            # element, so no flag
             # and no errno may appear; mismatches stay separate vl evidence.
             if invalid or errno_value:
                 counts["vl_contract"] += 1
@@ -1817,7 +1831,8 @@ def load_cell_state(path, function, semantics, interfaces, lmuls, samples, total
     return counts, problems
 
 
-# exp(+-0) is exactly 1, so expf's only finite-input special cases are the
+# exp(+-0) is exactly 1, so the exp-like family's only finite-input special
+# cases are the
 # round-to-infinity overflow boundary and the tiny (underflow) region.  RNE
 # rounds a positive value up to +Inf exactly when it is at or above the
 # midpoint between FLT_MAX and 2**128 (the tie picks the even significand).
@@ -1828,9 +1843,9 @@ EXP_FLAG_UF = 2
 EXP_FLAG_OF = 4
 
 
-def _expf_bounds_state(mpfr, x_bits, precision):
+def _directed_bounds_state(mpfr, x_bits, precision):
     """One-precision enclosure: ('overflow'|'underflow'|'ok'|'unknown', lo, hi)."""
-    bounds, _signs, status = mpfr.bounds("expf", x_bits, None, B32, precision)
+    bounds, _signs, status = mpfr.bounds(CELL_DIRECTED, x_bits, None, B32, precision)
     if status in ("mpfr_overflow", "extreme_large_guard"):
         # exp of any finite binary32 input is positive, so a huge result is a
         # target-format overflow; a tiny one is below the smallest subnormal.
@@ -1842,7 +1857,7 @@ def _expf_bounds_state(mpfr, x_bits, precision):
     return "ok", bounds[0], bounds[1]
 
 
-def _expf_truth_state(mpfr, x_bits, precisions):
+def _directed_truth_state(mpfr, x_bits, precisions):
     """Classify a finite f32 exp input: overflow / underflow / not_overflow.
 
     Returns (state, lo, hi).  The enclosure is tightened through the precision
@@ -1850,7 +1865,7 @@ def _expf_truth_state(mpfr, x_bits, precisions):
     """
     last = (None, None)
     for precision in precisions:
-        state, lo, hi = _expf_bounds_state(mpfr, x_bits, precision)
+        state, lo, hi = _directed_bounds_state(mpfr, x_bits, precision)
         if state in ("overflow", "underflow"):
             return state, None, None
         if state != "ok":
@@ -1863,8 +1878,8 @@ def _expf_truth_state(mpfr, x_bits, precisions):
     return "unresolved", last[0], last[1]
 
 
-def _expf_required_flags(mpfr, x_bits, precisions):
-    """Exact fflags mask a vector expf call must raise for one f32 input.
+def _cell_required_flags(mpfr, x_bits, precisions):
+    """Exact fflags mask a vector exp-like call must raise for one f32 input.
 
     RISC-V raises stale-free flags per call: quiet NaN, +-Inf, +-0 and an
     exactly representable result raise nothing; a signaling NaN raises NV; a
@@ -1879,7 +1894,7 @@ def _expf_required_flags(mpfr, x_bits, precisions):
     if kind in ("inf", "zero"):
         return 0
     for precision in precisions:
-        state, lo, hi = _expf_bounds_state(mpfr, x_bits, precision)
+        state, lo, hi = _directed_bounds_state(mpfr, x_bits, precision)
         if state == "overflow":
             return EXP_FLAG_OF | EXP_FLAG_NX
         if state == "underflow":
@@ -1900,14 +1915,14 @@ def _expf_required_flags(mpfr, x_bits, precisions):
     return None
 
 
-# RISC-V fflags bits used by the closed-form logf state gate.
+# RISC-V fflags bits used by the closed-form log-like state gate.
 LOG_FLAG_NX = 1        # inexact
 LOG_FLAG_DZ = 8        # divide by zero: log(+-0) = -Inf
 LOG_FLAG_INVALID = 16  # invalid: negative input (including -Inf and signaling NaN)
 
 
-def _logf_required_flags(x_bits):
-    """Exact fflags mask a vector logf call must raise for one f32 input.
+def _cell_log_required_flags(x_bits):
+    """Exact fflags mask a vector log-like call must raise for one f32 input.
 
     log is the natural logarithm.  log(1) is exactly +0 and raises nothing;
     log(+-0) is -Inf and raises DZ; a negative input -- -Inf or any negative
@@ -1950,7 +1965,7 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
 
     if xkind in ("nan", "inf"):
         quiet = ykind == "nan" and bool(y_bits & (1 << (fmt.frac - 1)))
-        if function == "expf" and xkind == "inf":
+        if CELL_STATE_MODEL[function] == "exp" and xkind == "inf":
             # exp(+Inf) = +Inf and exp(-Inf) = +0, both without NV; the sign
             # of the result is the sign the mathematical limit fixes.
             negative_input = bool(x_bits & fmt.sign)
@@ -1963,7 +1978,7 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
             return finish("n/a", "n/a", "pass" if ok else "fail",
                           "positive_inf_expected_positive_inf" if ok else
                           "positive_inf_output_not_positive_inf")
-        if function == "logf" and xkind == "inf":
+        if CELL_STATE_MODEL[function] == "log" and xkind == "inf":
             # log(+Inf) = +Inf without NV; log(-Inf) is a domain error that
             # returns qNaN and raises NV (the flag is checked separately).
             if x_bits & fmt.sign:
@@ -1978,7 +1993,7 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
         return finish("n/a", "n/a", "pass" if quiet else "fail",
                       f"{xkind}_expected_qnan" if quiet else f"{xkind}_output_not_qnan")
 
-    if xkind == "zero" and function == "logf":
+    if xkind == "zero" and CELL_STATE_MODEL[function] == "log":
         # log(+-0) = -Inf for both zero signs; the DZ flag is checked from the
         # group state, the numeric tier is inapplicable.
         ok = ykind == "inf" and bool(y_bits & fmt.sign)
@@ -1999,7 +2014,7 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
                           "zero_input_exact_one" if exact else "zero_input_not_one")
         return finish("unresolved", "unresolved", "fail", "zero_input_nonfinite_output")
 
-    if function == "logf" and (x_bits & fmt.sign):
+    if CELL_STATE_MODEL[function] == "log" and (x_bits & fmt.sign):
         # A negative finite input is a domain error: the result must be qNaN.
         # The NV flag is the state gate's responsibility, not the numeric tier.
         ok = ykind == "nan" and bool(y_bits & (1 << (fmt.frac - 1)))
@@ -2007,18 +2022,18 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
                       "negative_input_expected_qnan" if ok else
                       "negative_input_output_not_qnan")
 
-    if function == "logf" and x_bits == 0x3F800000:
+    if CELL_STATE_MODEL[function] == "log" and x_bits == 0x3F800000:
         # log(1) is exactly +0 in every rounding mode; -0 is a sign failure.
         ok = y_bits == 0
         return finish("n/a", "n/a", "pass" if ok else "fail",
                       "one_input_exact_positive_zero" if ok else
                       "one_input_output_not_positive_zero")
 
-    if function == "expf":
-        # A finite expf input whose exact result rounds to infinity must return
+    if CELL_STATE_MODEL[function] == "exp":
+        # A finite exp-like input whose exact result rounds to infinity must return
         # +Inf.  Without this branch the generic finite-truth rule below would
         # reject every legitimate overflow lane.
-        state, _lo, _hi = _expf_truth_state(mpfr, x_bits, precisions)
+        state, _lo, _hi = _directed_truth_state(mpfr, x_bits, precisions)
         if state == "overflow":
             # The exact result rounds to +Inf under RNE.
             ok = ykind == "inf" and not (y_bits & fmt.sign)
@@ -2071,7 +2086,7 @@ def certify_cell(mpfr, function, x_bits, y_bits, precisions):
 
 
 def judge_directed(rows, function, mpfr, precisions, lmuls=None):
-    """Judge the f32 directed hard gate (expf/logf).
+    """Judge the f32 directed hard gate (hard-gate cell functions).
 
     Two independent decisions are kept apart:
     * structural state: preset NV|DZ preserved, errno=89 preserved, exact
@@ -2083,8 +2098,8 @@ def judge_directed(rows, function, mpfr, precisions, lmuls=None):
       failure or as a state failure.  Tier results are merged into the
       per-cell summary by the caller.
     """
-    if function not in ("expf", "logf"):
-        raise ValueError("directed hard gate only supports expf/logf")
+    if function not in CELL_HARD_GATE:
+        raise ValueError("directed hard gate only supports hard-gate cell functions")
     if lmuls is not None:
         expected_lmuls = {int(lmul) for lmul in lmuls}
         by_lmul = {}
@@ -2136,10 +2151,10 @@ def judge_directed(rows, function, mpfr, precisions, lmuls=None):
         flag_unresolved = False
         for lane, (x, y) in enumerate(zip(row["x_bits"], row["y_bits"])):
             counters["lanes"] += 1
-            if function == "logf":
-                required = _logf_required_flags(x)
+            if CELL_STATE_MODEL[function] == "log":
+                required = _cell_log_required_flags(x)
             else:
-                required = _expf_required_flags(mpfr, x, precisions)
+                required = _cell_required_flags(mpfr, x, precisions)
             if required is None:
                 counters["flag_unresolved"] += 1
                 flag_unresolved = True
@@ -2366,9 +2381,9 @@ def cell_main(argv):
     parser.add_argument("--oracle-dir", required=True, help="frozen accuracy corpus directory")
     parser.add_argument("--semantics",
                         help="frozen semantic-input source for a corpus that ships no "
-                             "semantic table (expf/logf: tests/unit/batch01_unit.c)")
+                             "semantic table (hard-gate cells: tests/unit/batch01_unit.c)")
     parser.add_argument("--groups", help="collector groups.csv.gz for state/flags evidence")
-    parser.add_argument("--functions", default=CELL_FUNCTIONS[0],
+    parser.add_argument("--functions", default=CELL_BASELINE,
                         help="judged f32 function; one per run")
     parser.add_argument("--interfaces", default="Nx")
     parser.add_argument("--lmuls", required=True, help="judged LMULs, e.g. 1 or 1,2,4,8")
@@ -2416,7 +2431,7 @@ def cell_main(argv):
         if len(functions) != 1:
             raise ValueError("the cell gate judges one function per run")
         function = functions[0]
-        if function in ("expf", "logf") and not args.groups:
+        if function in CELL_HARD_GATE and not args.groups:
             raise ValueError(f"{function} cell gate requires --groups; a not_checked capture "
                              "cannot provide the formal state verdict")
         interfaces = parse_selection(args.interfaces, ("Nx",), "interfaces")
@@ -2444,8 +2459,8 @@ def cell_main(argv):
                                 corpus["count"])
         mpfr = MPFR(args.mpfr_library)
         directed = None
-        if function in ("expf", "logf"):
-            # expf/logf 单格运行必须携带 directed 硬门证据；旧采集 ELF 会被拒收。
+        if function in CELL_HARD_GATE:
+            # 带 hard_gate 的单格运行必须携带 directed 证据；旧采集 ELF 会被拒收。
             directed_sha = complete.get("directed_sha256")
             if not directed_sha:
                 raise ValueError(f"{function} cell run lacks directed hard-gate evidence "
@@ -2456,8 +2471,8 @@ def cell_main(argv):
             if digest_file(directed_path) != directed_sha:
                 raise ValueError("directed.csv SHA256 does not match COMPLETE.csv")
             directed = load_cell_directed(directed_path, function)
-        elif function == "cosf" and "directed_sha256" in complete:
-            raise ValueError("cosf cell run unexpectedly carries directed evidence")
+        elif function == CELL_BASELINE and "directed_sha256" in complete:
+            raise ValueError("baseline cell run unexpectedly carries directed evidence")
         state = None
         if args.groups:
             check_cell_groups_digest(complete, args.groups)
@@ -2496,15 +2511,15 @@ def cell_main(argv):
                     "" if row["upper"] is None else f"{float(row['upper']):.6f}",
                     row["precision"], row["numeric_1_0"], row["numeric_3_5"],
                     row["semantic"], row["verdict_1_0"], row["verdict_3_5"], row["reason"]])
-        if function in ("expf", "logf") and not args.groups:
+        if function in CELL_HARD_GATE and not args.groups:
             raise ValueError(f"{function} cell gate requires --groups; a not_checked capture "
                              "cannot provide the formal state verdict")
         state_status = "not_checked"
         if state is not None:
             # frm restoration, errno and the per-class flag contract are gated.
-            # expf/logf check the exact flag union for every lane even when the
-            # caller enters with vl=0; cosf keeps its historical vl_contract
-            # evidence path.
+            # Hard-gate cells check the exact flag union for every lane even
+            # when the caller enters with vl=0; the baseline cell keeps its
+            # historical vl_contract evidence path.
             state_status = "pass" if (state["state_fail"] == 0
                                       and state["flag_fail"] == 0
                                       and state["flag_unresolved"] == 0) else "fail"
@@ -2694,7 +2709,7 @@ def main(argv=None):
                     stats[prefix + ("truth", category)] += 1
                     stats[prefix + ("reference", refstatus)] += 1
                     x, z, _, got = rows[mode]
-                    fmt = B32 if key[0] in ("logf", "expf") else B64
+                    fmt = B32 if function_sew(key[0]) == 32 else B64
                     stats[prefix + ("input_x", ieee_detailed_kind(x, fmt))] += 1
                     if z is not None:
                         stats[prefix + ("input_z", ieee_detailed_kind(z, fmt))] += 1

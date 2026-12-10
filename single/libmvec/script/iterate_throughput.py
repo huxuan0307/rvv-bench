@@ -141,7 +141,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument('--jobs', type=int, default=10, help='并行镜像数（默认 10）')
     ap.add_argument('--math-archive', default=None,
                     help='替换归档（.a）；透传给 build.py 的 --math-archive，'
-                         '与 --split-modes 组合时 build.py 只放开 cosf 单格')
+                         '与 --split-modes 组合时的放行范围见 build.py --help')
     ap.add_argument('--lengths', default='128', help='N（单值，默认 128）')
     ap.add_argument('--batches', default='1', help='K（单值，默认 1）')
     ap.add_argument('--max-lmul', choices=('2', '8'), default='8')

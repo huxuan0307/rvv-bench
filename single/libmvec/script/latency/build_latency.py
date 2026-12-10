@@ -637,11 +637,11 @@ def audit_noop(objdump, nm, path, outdir, label):
 # ==========================================================================
 # paired exact-input protocol (--protocol paired)
 # ==========================================================================
-# All paired registrations come from the one registry module.
-PAIRED_DEFAULT_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
+# All paired registrations come from the one registry module.  The build never
+# picks functions implicitly: a paired build must name them with --functions.
 PAIRED_FUNCTIONS = REGISTERED_PAIRED_FUNCTIONS
-# binary32 (SEW=32) families of the paired protocol.  The registered families
-# are cosf, expf and logf: their frozen ABI is the four VLA-unmasked entries
+# binary32 (SEW=32) families of the paired protocol, from the registry's
+# latency.f32 flag.  Their frozen ABI is the four VLA-unmasked entries
 # _ZGV{L}Nxv_<fn> (LMUL m1/m2/m4/m8), one vector argument and no vl.
 PAIRED_F32_FUNCTIONS = REGISTERED_PAIRED_F32_FUNCTIONS
 # Families that register latency probes only: their four-stream throughput twin
@@ -1467,8 +1467,10 @@ def main(argv=None):
                     default="legacy",
                     help="legacy: affine-map latency groups; paired: exact-input "
                          "paired latency+throughput probes")
-    ap.add_argument("--functions", default=",".join(PAIRED_DEFAULT_FUNCTIONS),
-                    help=f"paired: comma list from {','.join(PAIRED_FUNCTIONS)}")
+    ap.add_argument("--functions", default=None,
+                    help="paired: required comma list from "
+                         f"{','.join(PAIRED_FUNCTIONS)}; no implicit default, so "
+                         "one candidate build names its functions explicitly")
     ap.add_argument("--lengths", default="auto",
                     help="paired: scalar N list; 'auto' uses the design default "
                          "of the selected function(s)")
@@ -1527,6 +1529,21 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.both:
         args.modes = "both"
+
+    # Callers must name the functions: a candidate archive carries exactly one
+    # family, so an implicit default would silently build something unintended.
+    if args.protocol == "paired" and not args.functions:
+        ap.error("--functions is required for --protocol paired")
+    if args.protocol == "paired":
+        # Reject blank/separator-only lists here, before --calib injects its atan
+        # driver, before the output directory is created and before any I/O.
+        selected = [name.strip() for name in args.functions.split(",") if name.strip()]
+        if not selected:
+            ap.error("--functions 不能为空：必须显式给出已注册函数名")
+        unknown = [name for name in selected if name not in PAIRED_FUNCTIONS]
+        if unknown:
+            ap.error(f"unknown function(s): {unknown}; "
+                     f"registered: {','.join(PAIRED_FUNCTIONS)}")
 
     if args.math_archive is not None:
         if args.protocol != "paired":

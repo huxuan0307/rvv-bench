@@ -45,8 +45,8 @@ and only recorded.
 
 Usage:
   build_candidate_archive.py --gcc <prefix>/bin/riscv64-unknown-linux-gnu-gcc \\
-      --source <algo-migration dir> --variant glibc --functions cosf \\
-      --lmuls 1,2,4,8 [--support kernels/common/sincosfvec_data.c] \\
+      --source <algo-migration dir> --variant glibc --functions <fn>[,<fn>...] \\
+      --lmuls 1,2,4,8 [--support kernels/common/<core>.c] \\
       [--define SIXMATH_COLD_DISPATCH=1] --output <brand-new dir>
 """
 
@@ -324,8 +324,8 @@ def main(argv=None):
                         help='候选来源名（自由字符串，例如 glibc）')
     parser.add_argument('--source', required=True, type=Path,
                         help='coder worktree 的 algo-migration 目录')
-    parser.add_argument('--functions', default='cosf',
-                        help='逗号分隔的函数名（默认 cosf）')
+    parser.add_argument('--functions', required=True,
+                        help='逗号分隔的函数名（必填）')
     parser.add_argument('--lmuls', default='1,2,4,8', type=lmuls_arg,
                         help='请求的 LMUL 格（默认 1,2,4,8）')
     parser.add_argument('--cells', default='vla-nomask', choices=CELLS,

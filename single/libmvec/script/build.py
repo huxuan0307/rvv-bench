@@ -19,19 +19,25 @@ ABI=LIB/'tests/abi'
 TRACE=LIB/'trace'
 UNIT=LIB/'tests/unit'
 OVERLAY=LIB/'overlay'
-FUNCS=('log','exp','sin','cos','pow','logf','expf','sinf','cosf','powf',
-       'log10','atan','atan2','acos')
+# Function families, their arity and the archive/ABI markers all come from the
+# shared registry; this builder keeps no function list of its own.
+from function_registry import (BINARY_FUNCTIONS as _BINARY_FUNCTIONS,
+                               BUILD_FUNCTIONS as _BUILD_FUNCTIONS,
+                               DATA_PATH as REGISTRY_DATA_PATH,
+                               GCC_ABI_FUNCTIONS as _GCC_ABI_FUNCTIONS,
+                               NEW_ONLY_FUNCTIONS as _NEW_ONLY_FUNCTIONS,
+                               entry_symbol)
+FUNCS=_BUILD_FUNCTIONS
 # Two-argument math functions use the vv mangling and the input header's
 # second_bits array.
-BINARY_FUNCS=frozenset(('pow','powf','atan2'))
+BINARY_FUNCS=frozenset(_BINARY_FUNCTIONS)
 # Functions that only exist in an explicit replacement math archive (the
 # installed libmvec has no float sin/cos/pow); they extend the ABI suite.
-NEW_ONLY=('sinf','cosf','powf')
+NEW_ONLY=_NEW_ONLY_FUNCTIONS
 # Functions with an entry in the installed compiler's riscv_simd_math_table,
 # i.e. the ones auto-vectorized code can call.  The new float entries have no
 # compiler ABI yet, so their auto_* modes measure the scalar code GCC emits.
-GCC_ABI_FUNCTIONS=('log','exp','sin','cos','pow','logf','expf',
-                   'log10','atan','atan2','acos')
+GCC_ABI_FUNCTIONS=_GCC_ABI_FUNCTIONS
 MODES=['scalar_strict','scalar_fast','auto_m1','auto_m2','direct_m1','direct_m2']
 # LMUL4/8 columns are appended only for functions whose library exports the
 # matching vector symbols, so six-mode images stay reproducible on m1/m2-only libs.
@@ -51,7 +57,7 @@ def identity(p):
 
 def direct_symbol(function, mode, interface):
     if interface=='array': return function+'vec_'+mode[-2:]
-    return f'_ZGV{mode[-1]}Nx'+('vv' if function in BINARY_FUNCS else 'v')+'_'+function
+    return entry_symbol(function, int(mode[-1]))
 
 def grid_values(text, *, max_value):
     try:
@@ -78,8 +84,8 @@ def main():
                         help='direct kernels call Nx vector ABI (default) or array ABI')
     parser.add_argument('--split-modes',action='store_true',
                         help='one image per (function, grid mode); cells are independent and only '
-                             'built when the archive defines that cell symbol (--case cosf/expf '
-                             'also accept --math-archive)')
+                             'built when the archive defines that cell symbol '
+                             '(--math-archive is accepted for every --case; missing cell symbols are named)')
     parser.add_argument('--modes',type=lambda s:[m.strip() for m in s.split(',') if m.strip()],
                         help='with --split-modes: build only these measurement modes')
     parser.add_argument('--max-lmul',choices=['2','8'],default='8',
@@ -92,12 +98,9 @@ def main():
     if a.modes and not a.split_modes: parser.error('--modes requires --split-modes')
     if a.split_modes and (set(a.case)-set(FUNCS) or a.profile!='grid' or not a.lto or a.direct_interface!='nx'):
         parser.error('--split-modes requires frozen corpus functions, grid, LTO and the Nx ABI')
-    # --math-archive + --split-modes is released for the f32 candidate chains
-    # (cosf, expf): one archive per (candidate, cell), so the split image must
-    # link a replacement archive instead of the installed libmvec.  sin/exp keep
-    # the installed-library-only rule; every other function keeps it too.
-    if a.split_modes and a.math_archive and not set(a.case)<={'cosf','expf'}:
-        parser.error('--math-archive with --split-modes is restricted to --case cosf/expf')
+    # --math-archive + --split-modes builds one image per (candidate, cell).
+    # Which cells exist is decided by the archive's entry symbols, not by a
+    # function-name whitelist, and a requested missing cell is reported below.
     if a.math_archive:
         a.math_archive=a.math_archive.resolve()
         if not a.math_archive.is_file(): parser.error('math archive does not exist')
@@ -184,8 +187,7 @@ def main():
     compiler_lmul48='__riscv_simd_math_abi_v1_lmul8' in macros
     def nx_symbol(function, mode):
         """The one Nx entry a direct_mN/auto_mN image of ``mode`` may call."""
-        kind='vv' if function in BINARY_FUNCS else 'v'
-        return f'_ZGV{mode[-1]}Nx{kind}_{function}'
+        return entry_symbol(function, int(mode[-1]))
     def extended_modes(function):
         """Append direct_m4/m8 (and auto_m4/m8) only when they exist.
 
@@ -195,8 +197,7 @@ def main():
         """
         if a.max_lmul == '2':
             return list(MODES)
-        kind='vv' if function in BINARY_FUNCS else 'v'
-        have=all(f'_ZGV{lmul[-1]}Nx{kind}_{function}' in public_symbols
+        have=all(entry_symbol(function, int(lmul[-1])) in public_symbols
                  for lmul in ('m4','m8'))
         modes=MODES+(MODES_LMUL48 if have else [])
         if have and compiler_lmul48: modes=modes+MODES_AUTO_LMUL48
@@ -232,7 +233,8 @@ def main():
            +[ABI/'abi.c',ABI/'abi-data.h',TRACE/'trace.c',UNIT/'float3_unit.c',
              THROUGHPUT/'README.md',OVERLAY/'bits/math-vector.h',HERE/'build.py',HERE/'build_trace.py',
              ROOT/'autovec/av_runtime.c',ROOT/'autovec/av_runtime.h',
-             ROOT/'single/common/am_runtime.c',ROOT/'autovec/tls.ld',ROOT/'thirdparty/link.ld'])
+             ROOT/'single/common/am_runtime.c',ROOT/'autovec/tls.ld',ROOT/'thirdparty/link.ld',
+             REGISTRY_DATA_PATH])
     snap=out/'source'; snap.mkdir()
     source_ids={}
     for path in paths:
@@ -431,9 +433,10 @@ def main():
                 raise RuntimeError('invalid bare-metal ELF entry/loader')
             linked_disassembly=run([tools['objdump'],'-d',elf],name+'/disassembly')
             if split_mode:
-                # Alias names in the static libm: logf/__logf/__ieee754_logf.
-                # Match the whole family so a split scalar image is accepted
-                # when LTO resolves the call to the ieee754 alias.
+                # Alias names in the static libm: the public, private and
+                # ieee754 spellings of one symbol.  Match the whole family so a
+                # split scalar image is accepted when LTO resolves the call to
+                # the ieee754 alias.
                 sym=(direct_symbol(f,split_mode,'nx') if split_mode.startswith(('auto','direct'))
                      else r'(?:__)?(?:ieee754_)?'+f)
                 calls=re.findall(r'\b(?:jal|j)\s+[^\n]*<'+sym+r'>',linked_disassembly)

@@ -87,7 +87,7 @@ class HostTests(unittest.TestCase):
                 gate.validate_log('nx-' + f, text + '\nNX_ERROR kind=test', gate.FUNCTIONS)
 
     def test_array_pass_and_reject_missing_cases(self):
-        for f in ('exp', 'expf', 'log', 'logf'):
+        for f in (name for name in gate.FUNCTIONS if gate.GATE[name]['group'] == 'unit'):
             text = array_log(f)
             gate.validate_log('array-' + f, text, gate.FUNCTIONS)
             with self.assertRaises(ValueError):
@@ -114,7 +114,7 @@ class HostTests(unittest.TestCase):
 
     def test_semantic_sources(self):
         self.assertEqual({f: len(gate.semantic_pairs(f)[1]) for f in gate.FUNCTIONS},
-                         {'sin': 28, 'cos': 28, 'log': 24, 'logf': 25, 'exp': 23, 'expf': 25, 'pow': 30})
+                         {f: gate.GATE[f]['semantic_pairs'] for f in gate.FUNCTIONS})
 
     def test_path_rules(self):
         self.assertFalse(gate.path_not_build('/a/build/x'))

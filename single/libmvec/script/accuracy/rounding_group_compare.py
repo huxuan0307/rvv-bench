@@ -13,7 +13,11 @@ import re
 import sys
 import tempfile
 
-FUNCTIONS = ('log', 'exp', 'expf', 'logf', 'pow', 'sin', 'cos')
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from function_registry import GATE_FUNCTIONS, function_sew  # noqa: E402
+# The group comparison covers the same gated accuracy families as the observer.
+FUNCTIONS = GATE_FUNCTIONS
 LENGTHS = (1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 65, 129, 257)
 FILES = {'lanes': 'lanes.csv.gz', 'groups': 'groups.csv.gz', 'summary': 'summary.csv',
          'paired': 'paired.csv', 'coverage': 'coverage.csv'}
@@ -108,7 +112,7 @@ def coverage(directory, functions):
     for row in data:
         fn = row['function']
         vlenb = uint(row['vlenb'], 'vlenb', 2048)
-        width = 4 if fn in ('expf', 'logf') else 8
+        width = 4 if function_sew(fn) == 32 else 8
         if vlenb < 16 or vlenb & (vlenb - 1) or 2 * vlenb // width > 512:
             raise ValueError(f'{fn}: VLEN 无效或超过缓冲区')
         result[fn] = {name: uint(row[name], name) for name in COVERAGE_FIELDS[1:]}
@@ -203,7 +207,7 @@ def check_groups(base, cand, functions, cover, writer, all_groups, provenance):
     for fn in functions:
         ns = None
         count = cover[fn]['corpus_samples']
-        width = 4 if fn in ('expf', 'logf') else 8
+        width = 4 if function_sew(fn) == 32 else 8
         for iface in ('Nx', 'array'):
             for m in (1, 2):
                 full = m * cover[fn]['vlenb'] // width
@@ -265,7 +269,7 @@ def check_lanes(base, cand, functions, cover, semantic):
     count = 0
     differences = {}
     for fn in functions:
-        digits = 8 if fn in ('expf', 'logf') else 16
+        digits = 8 if function_sew(fn) == 32 else 16
         for iface in ('Nx', 'array'):
             for m in ('1', '2'):
                 cs = ('C' + str(i) for i in range(cover[fn]['corpus_samples']))

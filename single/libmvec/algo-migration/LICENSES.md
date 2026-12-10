@@ -564,3 +564,37 @@ Group
 （上述 2024 行按上游原文照录；交付文件第 2 行的版权行采用这一条。）
 
 - 改编方式：标量分支改为按范围掩码的向量列（f32 经 `vfwcvt` 拓宽为 f64）；40/168 位多字归约改为纯整数向量列并自建进位传播；查表改为按字节偏移的掩码 `vluxei64`；硬舍入点改为 `vmfeq.vf`/`vfmerge.vfm` 常量选择；双精度内部在 RNE 下计算，末段一次 `vfncvt` 按调用者 `frm` 收窄。未调用任何系统 libm。
+
+## veclibm / logf（MIT）
+
+本来源（binary32 `logf`）来自 Rivos veclibm，按 MIT 发布。交付文件前 4 行统一为 `SPDX-License-Identifier: MIT`、版权行、上游出处行与「Full license text: see ../LICENSES.md」；许可证全文只在本节给出。
+
+- 上游身份：`thirdparty/veclibm` 子模块，commit `3082474e5333d8cb37068afea8a6c9d3762b32dd`；算法来源 `thirdparty/veclibm/include/rvvlm_logD.inc.h`（`F_VER2`，`RVVLM_LOGD_ATANH`）。上游只提供 binary64 `log`，本来源按 `type_source=f64`、`conversion=f64_to_f32` 重写为 binary32 `logf`（`MAN_LEN` 52→23、`EXP_BIAS` 1023→127；运行时只用 f32 向量指令，不调用也不截断 f64）。
+- 许可正文副本：`thirdparty/veclibm/LICENSE`，sha256 `93f4f963968d7553611d430fd1468a820bedb154ef1aa6860d2e9ecab86e5474`（`LICENSES/MIT.txt` 是它的符号链接，同值）。
+- 交付布局（函数优先）：`header/veclibm-logf.h`、`common/veclibm/veclibm-logf-tables.c`、`logf/veclibm-logf_m{1,2,4,8}.c`；四格均为 VLA-nomask 入口 `_ZGV{L}Nxv_logf`（L=1/2/4/8）。
+
+MIT 许可证全文（取自上游 `LICENSE`，逐字）：
+
+```text
+MIT License
+
+Copyright (c) 2023-2025 Rivos Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

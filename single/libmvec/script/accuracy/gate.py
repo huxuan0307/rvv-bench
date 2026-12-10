@@ -21,17 +21,12 @@ ROOT = HARNESS.parents[1]
 UNIT = HARNESS / 'tests/unit'
 ABI = HARNESS / 'tests/abi'
 RUNTIME = HARNESS / 'runtime'
-FUNCTIONS = ('sin', 'cos', 'log', 'logf', 'exp', 'expf', 'pow')
+sys.path.insert(0, str(HERE.parent))
+from function_registry import (  # noqa: E402
+    GATE, GATE_FIXTURES, GATE_FUNCTIONS, entry_symbol)
+FUNCTIONS = GATE_FUNCTIONS
 # 冻结数据原字节的 SHA256；压缩封装允许不同，但解压内容绝不放宽。
-FIXTURES = {
-    'exp': ('exp-unit.h', 102039, 1, '86b1414a952b04f5e30f62ba78e441dfc11b51f83a3fa65889c84e354cf64274'),
-    'expf': ('expf-unit.h', 100608, 2, 'd70e24909b2b1d2203e5d382b9643a427f90cc58f2747232b0fc81b334538106'),
-    'logf': ('logf-unit.h', 101385, 3, 'f5f37d8873c667f8e3a0c8c3576c1c93535695b04069ee352d6f16fbbe7ce1d1'),
-    'log': ('log-unit.h', 104965, 1, 'e07f8f882e82a1000fe2e785199bf0ebba2872e1f6a900decb0ccd2217b5e208'),
-    'sin': ('trigvec-unit-data.h', 103084, 1, '247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d'),
-    'cos': ('trigvec-unit-data.h', 103084, 1, '247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d'),
-    'pow': ('powvec_unit_data.h', 124238, 1, 'a4dbbb9daea603282f8f4df2734cf18e1075fc5adaff02c2a4fb7e5ff187898e'),
-}
+FIXTURES = {name: GATE_FIXTURES[name] for name in GATE_FUNCTIONS}
 BAD = ('HIT BAD TRAP', 'HIT CRITICAL ERROR', 'DIFFTEST ERROR', 'difftest check failed')
 DATE_DIR = re.compile(r'\d{8}[-_]\d{4,6}')
 
@@ -110,9 +105,8 @@ def verify_header(path, function):
         raise ValueError(f'冻结 oracle 身份不符: {path}')
     with path.open(encoding='ascii') as f:
         prefix = f.read(512)
-    cm = 'TRIG_UNIT_COUNT' if function in ('sin', 'cos') else 'POWVEC_UNIT_COUNT' if function == 'pow' else 'UNIT_COUNT'
-    lm = 'TRIG_UNIT_ULP_LIMIT' if function in ('sin', 'cos') else 'POWVEC_UNIT_ULP_LIMIT' if function == 'pow' else 'UNIT_ULP_LIMIT' if function == 'log' else 'UNIT_LIMIT'
-    for key, expected_value in ((cm, count), (lm, limit)):
+    record = GATE[function]
+    for key, expected_value in ((record['count_macro'], count), (record['limit_macro'], limit)):
         m = re.search(r'^#define\s+' + key + r'\s+(\d+)\s*$', prefix, re.M)
         if not m or int(m[1]) != expected_value:
             raise ValueError(f'{path}: {key} 不是冻结值 {expected_value}')
@@ -147,32 +141,24 @@ def prepare(args):
 
 
 def semantic_pairs(function):
-    binary = function == 'pow'
-    single = function in ('expf', 'logf')
-    if function in ('sin', 'cos'):
-        unit = UNIT / 'trigvec_unit.c'
-    elif binary:
-        unit = UNIT / 'powvec_target_unit.c'
-    elif function == 'log':
-        unit = UNIT / 'logvec_safe_unit.c'
-    else:
-        unit = UNIT / 'batch01_unit.c'
+    record = GATE[function]
+    unit = UNIT / record['semantic_unit']
     text = unit.read_text(encoding='utf-8')
-    if binary:
+    if record['group'] == 'pow':
         sem = re.search(r'static const uint64_t sem\[\]\[2\]=\{(.*?)\n\};', text, re.S)
         if not sem:
             raise ValueError('pow 语义表未找到')
         pairs = re.findall(r'\{([^{}]+)\}', sem[1])
+    elif record['group'] == 'trig':
+        found = re.search(r'static const (?:uint64_t|bits_t) special\[\]=\{(.*?)\};', text, re.S)
+        if not found:
+            raise ValueError('trig 语义表未找到')
+        pairs = [v.strip() + ',0' for v in found[1].replace('\n', '').split(',') if v.strip()]
     else:
-        if single:
+        if record['semantic_section'] == 'unit_single':
             sem = text.split('#if SINGLE\nstatic const bits_t special[]=', 1)[1].split('#else', 1)[0].split('{', 1)[1].split('};', 1)[0]
-        elif function in ('exp', 'log'):
-            sem = text.split('#else\nstatic const bits_t special[]={', 1)[1].split('};', 1)[0]
         else:
-            found = re.search(r'static const (?:uint64_t|bits_t) special\[\]=\{(.*?)\};', text, re.S)
-            if not found:
-                raise ValueError('trig 语义表未找到')
-            sem = found[1]
+            sem = text.split('#else\nstatic const bits_t special[]={', 1)[1].split('};', 1)[0]
         pairs = [v.strip() + ',0' for v in sem.replace('\n', '').split(',') if v.strip()]
     if not pairs:
         raise ValueError(f'{function}: 语义表为空')
@@ -180,24 +166,19 @@ def semantic_pairs(function):
 
 
 def create_nx_header(path, headers, f):
-    single, binary = f in ('expf', 'logf'), f == 'pow'
-    kind = 1 if f in ('sin', 'cos') else {'log': 2, 'logf': 3, 'exp': 4, 'expf': 5, 'pow': 6}[f]
-    if kind == 1:
-        names = ('TRIG_UNIT_COUNT', 'TRIG_UNIT_ULP_LIMIT', 'trig_unit_input', 'trig_unit_' + f)
-    elif binary:
-        names = ('POWVEC_UNIT_COUNT', 'POWVEC_UNIT_ULP_LIMIT', 'powvec_unit_x', 'powvec_unit_reference')
-    elif f == 'log':
-        names = ('UNIT_COUNT', 'UNIT_ULP_LIMIT', 'unit_input', 'unit_reference')
-    else:
-        names = ('UNIT_COUNT', 'UNIT_LIMIT', 'unit_input', 'unit_reference')
+    record = GATE[f]
+    single, binary, kind = record['single'], record['binary'], record['kind']
+    ref = record['oracle_ref'].format(function=f)
+    names = (record['count_macro'], record['limit_macro'], record['oracle_x'], ref)
     _, pairs = semantic_pairs(f)
     oracle = (headers / FIXTURES[f][0]).resolve()
     if '"' in str(oracle) or '\n' in str(oracle):
         raise ValueError('oracle 路径含无法安全引用的字符')
     lines = ['/* Frozen MPFR512 oracle; no tolerance relaxation. */', f'#include "{oracle}"',
              f'#define FUNC {f}', f'#define FN_TEXT "{f}"', f'#define SINGLE {int(single)}',
-             f'#define BINARY {int(binary)}', f'#define KIND {kind}', f'#define COS_CASE {int(f == "cos")}',
-             f'#define NX1 _ZGV1Nx{"vv" if binary else "v"}_{f}', f'#define NX2 _ZGV2Nx{"vv" if binary else "v"}_{f}']
+             f'#define BINARY {int(binary)}', f'#define KIND {kind}',
+             f'#define COS_CASE {int(record["cos_case"])}',
+             f'#define NX1 {entry_symbol(f, 1)}', f'#define NX2 {entry_symbol(f, 2)}']
     lines += [f'#define {k} {v}' for k, v in zip(('ORACLE_COUNT', 'ORACLE_LIMIT', 'ORACLE_X', 'ORACLE_REF'), names)]
     if binary:
         lines.append('#define ORACLE_Z powvec_unit_z')
@@ -261,7 +242,7 @@ def validate_log(tag, text, functions):
         exactly(parse_records(text, 'POWVEC_COMPLETE'), [('0', 'pass')], ('failed', 'status'))
     else:
         f = tag.removeprefix('array-')
-        if f not in functions or f not in ('exp', 'expf', 'log', 'logf'):
+        if f not in functions or GATE[f]['group'] != 'unit':
             raise ValueError(f'未知 array 测试 {tag}')
         count, limit = FIXTURES[f][1:3]
         ns = len(semantic_pairs(f)[1])
@@ -496,12 +477,14 @@ def run_gate(args):
         execute('nx-' + f, elf)
     cases = []
     for f in fs:
-        if f in ('exp', 'expf', 'logf', 'log'):
-            islog = f == 'log'
-            src = UNIT / ('logvec_safe_unit.c' if islog else 'batch01_unit.c')
+        if GATE[f]['group'] == 'unit':
+            record = GATE[f]
+            islog = record['semantic_unit'] == 'logvec_safe_unit.c'
+            src = UNIT / record['semantic_unit']
             oracle = headers / FIXTURES[f][0]
-            defs = [f'-DFUNC={f}', f'-DVEC1={f}vec_m1', f'-DVEC2={f}vec_m2', f'-DSINGLE={int(f.endswith("f"))}',
-                    f'-DLOG_INPUT={int(f in ("log", "logf"))}', f'-DDATA_HEADER="{oracle}"']
+            defs = [f'-DFUNC={f}', f'-DVEC1={f}vec_m1', f'-DVEC2={f}vec_m2',
+                    f'-DSINGLE={int(record["single"])}',
+                    f'-DLOG_INPUT={int(record["log_input"])}', f'-DDATA_HEADER="{oracle}"']
             if islog:
                 defs.append('-DUNIT_LIMIT=UNIT_ULP_LIMIT')
             cases.append((f, src, [f], defs, 'UNIT_ERRNO_OFFSET', 'probe_main', 'rne_probe'))

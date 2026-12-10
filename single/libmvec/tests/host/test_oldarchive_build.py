@@ -21,11 +21,30 @@ def _load_script(name, relative):
     return module
 
 build = _load_script('oldarchive_build', 'build_oldarchive.py')
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'script'))
+import function_registry as registry  # noqa: E402
+
+# 七函数链与其余入口都从注册表派生，测试不携带函数名字面量。
+CHAIN = registry.GATE_FUNCTIONS
+SIX = tuple(name for name in CHAIN if name != 'log')
+OTHER_FAMILIES = tuple(name for name in registry.OLD_ARCHIVE_UNITS if name != 'log')
+
+
+def chain_spec():
+    return ','.join(CHAIN)
+
+
+def all_cold():
+    return ','.join(f'{name}=cold' for name in CHAIN)
+
+
+def with_variant(function, variant):
+    return ','.join(f'{name}={variant if name == function else "cold"}' for name in CHAIN)
 
 
 class BuildTests(unittest.TestCase):
     def test_selection_and_shared_trig(self):
-        functions = build.select_functions('log,exp,expf,logf,pow,sin,cos')
+        functions = build.select_functions(chain_spec())
         self.assertEqual(len(functions), 7)
         units = build.select_units(functions)
         self.assertEqual(units.count('trigvec_data'), 1)
@@ -37,7 +56,7 @@ class BuildTests(unittest.TestCase):
                 build.select_functions(invalid)
 
     def test_six_function_variant_selection(self):
-        for function in ('exp', 'expf', 'logf', 'pow', 'sin', 'cos'):
+        for function in SIX:
             for variant in ('baseline', 'cold', 'lifetime'):
                 self.assertEqual(build.select_variants([function], variant), {function: variant})
             with self.assertRaises(ValueError):
@@ -52,19 +71,19 @@ class BuildTests(unittest.TestCase):
             build.select_variants(['sin', 'cos'], 'cold', focus='sin', lto=True)
 
     def test_parse_selection(self):
-        functions = build.select_functions('log,exp,expf,logf,pow,sin,cos')
-        spec = ('log=lifetime-hybrid,exp=cold,expf=lifetime,logf=lifetime,'
-                'pow=lifetime,sin=lifetime+uniform,cos=lifetime')
+        functions = build.select_functions(chain_spec())
+        selection = {name: 'lifetime' for name in CHAIN}
+        selection['log'] = 'lifetime-hybrid'
+        selection['sin'] = 'lifetime+uniform'
+        spec = ','.join(f'{name}={variant}' for name, variant in selection.items())
         variants = build.parse_selection(spec, functions)
         self.assertEqual(variants['log'], 'lifetime-hybrid')
         self.assertEqual(variants['sin'], 'lifetime+uniform')
-        for bad in ('log=cold', 'log=cold,log=lifetime',
-                    'log=cold,exp=cold,expf=cold,logf=cold,pow=cold,sin=cold,cos=cold,exp=cold',
-                    'log=cold,exp=cold,expf=cold,logf=cold,pow=cold,sin=cold,cos=uniform',
-                    'log=cold,exp=cold,expf=cold,logf=cold,pow=cold,sin=cold,cos=cold+uniform',
-                    'log=cold,exp=cold,expf=cold,logf=cold,pow=cold,sin=cold,cos=cold+fast',
-                    'log=lifetime-hybrid,exp=cold,expf=cold,logf=cold,pow=cold,sin=cold,cos=cold,unknown=cold',
-                    'log=cold,exp=cold,expf=cold,logf=cold,pow=cold,sin=cold,cos=cold,'):
+        for bad in ('log=cold', 'log=cold,log=lifetime', all_cold() + ',exp=cold',
+                    with_variant('cos', 'uniform'),
+                    with_variant('cos', 'cold+uniform'),
+                    with_variant('cos', 'cold+fast'),
+                    all_cold() + ',unknown=cold', all_cold() + ','):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 build.parse_selection(bad, functions)
         with self.assertRaises(ValueError):
@@ -119,14 +138,14 @@ class BuildTests(unittest.TestCase):
                         macros = ''.join(f'#define {f[2:-2]} 1\n' for f in flags)
                         build.check_macros(macros, unit, variant)
         other_units = set(build.select_units(list(build.FUNCTION_UNITS))) - set(build.FUNCTION_UNITS['log'])
-        kernels = {f'{f}_m{l}': f for f in ('exp', 'expf', 'logf', 'pow', 'sin',
-                                            'cos', 'sinf', 'cosf', 'powf')
-                   for l in (1, 2)}
+        kernels = {f'{name}_m{lmul}': name for name in OTHER_FAMILIES
+                   for lmul in (1, 2)}
         for unit in other_units:
             if unit.endswith('vec_data'):
                 expected = {'baseline': [], 'cold': [], 'lifetime': []}
             else:
-                hot = build.SIXMATH_EXPF_HOT if kernels[unit] == 'expf' else build.SIXMATH_HOT
+                hot = (build.SIXMATH_EXPF_HOT
+                       if kernels[unit] in registry.OLD_ARCHIVE_EXP_HOT else build.SIXMATH_HOT)
                 expected = {'baseline': [], 'cold': [build.SIXMATH_COLD],
                             'lifetime': [build.SIXMATH_COLD, hot]}
             for variant, flags in expected.items():

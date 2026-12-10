@@ -30,7 +30,7 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
 - 输出：`summary.csv`，每行 `mean_cycles_per_call`、`min_window_cycles`、`sample_cv`、`quality`、`gate`。
 - 正式档：同命令去掉 `--profile fast`（默认 full）或显式 `--profile full`，独立运行、独立登记。
 
-### 1.1 binary32 家族（cosf f32，`_ZGV{L}Nxv_cosf`）
+### 1.1 binary32 家族（f32，`_ZGV{L}Nxv_<fn>`）
 
 f32 家族走同一套 paired 协议，差别只在被登记的格子与 N：
 
@@ -38,16 +38,16 @@ f32 家族走同一套 paired 协议，差别只在被登记的格子与 N：
 S=<rvv-bench>/single/libmvec/script; DATA=冻结输入目录; OUT=带日期时间的新目录
 python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
-  --dramsim3-ini "$DRAM_INI" --functions cosf \
+  --dramsim3-ini "$DRAM_INI" --functions <fn> \
   --probes m1_scalable_unmasked,m2_scalable_unmasked,m4_scalable_unmasked,m8_scalable_unmasked \
   --profile fast --lengths 512 --jobs 4 \
   --math-archive <四格候选归档> --candidate-id <候选标识> \
   --output "$OUT" --timeout 24h
 ```
 
-- 只登记 VLA-nomask 四格（m1/m2/m4/m8）：cosf 的冻结 ABI 与候选归档只有 `_ZGV{L}Nxv_cosf`
+- 只登记 VLA-nomask 四格（m1/m2/m4/m8）：binary32 家族的冻结 ABI 与候选归档只有 `_ZGV{L}Nxv_<fn>`
   （fixed 仅 m1/m2、没有 masked 入口），其它格建不出镜像。要一次看清四格入口，
-  用构建器自带的选择器：`build_latency.py … --protocol paired --functions cosf --lmuls 1,2,4,8 --cells vla-nomask`。
+  用构建器自带的选择器：`build_latency.py … --protocol paired --functions <fn> --lmuls 1,2,4,8 --cells vla-nomask`。
 - `--lengths` 不能沿用 f64 的 128：SEW=32 时 m8 是 32 lane，N=128 只有 4 calls/趟，
   `--timing-repeat` 撞 64 上限、窗口到不了 20,000 周期（`PAIR_WARN window_too_short`）。
   512 是四格都能自动定 R 的取值（m1 R=2 … m8 R=6）。
@@ -77,13 +77,13 @@ python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
 ```sh
 # ① 候选归档：一函数一格一个入口 TU，符号校验 + 快照 + manifest
 python3 -B "$M/build_candidate_archive.py" --gcc "$GCC" \
-  --source <候选 algo-migration 目录> --variant glibc --functions cosf --lmuls 1,2,4,8 \
+  --source <候选 algo-migration 目录> --variant glibc --functions <fn> --lmuls 1,2,4,8 \
   --output "$ARCHIVE_OUT"
 # 打印 ARCHIVE=<路径> 与 SHA256=<值>；失败打印 ARCHIVE_REJECTED <原因> 并返回非零
 
 # ② 单格镜像：只链接候选归档，镜像里只允许出现本格符号
 python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA" \
-  --case cosf --profile grid --lengths 128 --batches 1 --timing-repeat 6 --lto \
+  --case <fn> --profile grid --lengths 128 --batches 1 --timing-repeat 6 --lto \
   --direct-interface nx --split-modes --modes direct_m4 \
   --math-archive "$ARCHIVE_OUT/libmvec-glibc.a"
 ```
@@ -100,7 +100,7 @@ python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA"
   -mrvv-max-lmul=m<L> -frounding-math -ftrapping-math -fno-math-errno -fno-common -Wall`。
   `-mcmodel=medany` 是链接进裸机镜像（`-nostdlib -no-pie`，代码在 0x80000000）必需的，
   少了会在 `R_RISCV_HI20` 上 relocation 溢出。变体需要额外宏用 `--define K=V`（可重复）。
-- `--math-archive` 只和 `--split-modes`、`--case cosf` 一起放开（其它函数仍只允许安装库）。
+- `--math-archive` 与 `--split-modes` 一起用时按归档的入口符号逐格判定：任何 `--case` 都可尝试，缺格时点名 `_ZGV{L}Nx{v,vv}_<fn>`，没有函数名白名单。
 - `iterate_throughput.py` 接受同一组 `--math-archive`，并把候选归档 sha 写进 `run.csv`。
 
 ### 2.2 每次 GSIM 之前的 NEMU 预检（调度依据）
@@ -115,7 +115,7 @@ python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA"
 
 `--precheck-budget`（默认 1e9 指令）在启动任何 GSIM 之前把整轮意图挡掉；
 `--max-gsim-estimate`（默认 1800 秒，0 关闭）挡掉单个超长镜像。
-- 估算是**上界近似**：实测 cosf 单格 N=128 R=6 的镜像 NEMU 报 1.33–1.58M 指令、
+- 估算是**上界近似**：实测 f32 单格 N=128 R=6 的镜像 NEMU 报 1.33–1.58M 指令、
   估算 1017–1139 秒，而实际 GSIM 墙钟只有 514–591 秒（约 0.52 倍）——公式把 guest
   指令直接当周期，实际 IPC≈1.4。用它判量级和排序可靠，不要当测量值。
 

@@ -23,8 +23,8 @@
 
 最小命令
 --------
-    python3 materialize_precision_corpus.py --function cosf \
-        --source /path/to/cosf.bin --outdir /path/to/corpus
+    python3 materialize_precision_corpus.py --function <fn> \
+        --source /path/to/<fn>.bin --outdir /path/to/corpus
 
 只写 ``--outdir`` 下的上述文件；不修改来源，不联网。
 """

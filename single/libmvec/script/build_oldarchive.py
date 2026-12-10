@@ -4,7 +4,7 @@
 示例（在独立日期运行目录内，TMPDIR 指向该目录下独立子目录）：
   python3 -B /绝对路径/script/build_oldarchive.py --prefix /工具链 --source /源码/algo-migration \
       --output /实验/build/日期时间-seven-baseline --log-dir ./commands \
-      --functions log,exp,expf,logf,pow,sin,cos --variant baseline
+      --functions <fn>[,<fn>...] --variant baseline
 
 默认仍仅构建 log，兼容原 baseline/cold/lifetime 用法；另可显式选择
 lifetime-hybrid，使 log m1 array 使用 baseline 完整核，其他入口保持
@@ -29,6 +29,12 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from function_registry import (  # noqa: E402
+    OLD_ARCHIVE_EXP_HOT, OLD_ARCHIVE_UNITS, OLD_ARCHIVE_UNIT_PATHS)
 
 BASE = ['-O3', '-g', '-march=rva23u64', '-mabi=lp64d', '-mcmodel=medany',
         '-fno-pie', '-fno-stack-protector', '-mrvv-vector-bits=scalable',
@@ -44,32 +50,14 @@ SIXMATH_COLD = '-DSIXMATH_COLD_DISPATCH=1'
 SIXMATH_HOT = '-DSIXMATH_HOT_LIFETIME=1'
 SIXMATH_EXPF_HOT = '-DSIXMATH_EXPF_HOT_LIFETIME=1'
 SIXMATH_TRIG_UNIFORM = '-DSIXMATH_TRIG_UNIFORM=1'
-FUNCTION_UNITS = {
-    'log': ('log_m1', 'log_m2', 'logvec_data'),
-    'exp': ('exp_m1', 'exp_m2', 'expvec_data'),
-    'expf': ('expf_m1', 'expf_m2'),
-    'logf': ('logf_m1', 'logf_m2', 'logfvec_data'),
-    'pow': ('pow_m1', 'pow_m2'),
-    'sin': ('sin_m1', 'sin_m2', 'trigvec_data'),
-    'cos': ('cos_m1', 'cos_m2', 'trigvec_data'),
-    'sinf': ('sinf_m1', 'sinf_m2', 'sincosfvec_data'),
-    'cosf': ('cosf_m1', 'cosf_m2', 'sincosfvec_data'),
-    'powf': ('powf_m1', 'powf_m2', 'powfvec_data', 'expfvec_data'),
-}
+# 函数到编译单元的归属来自注册表；入口单元名与内核路径也由它派生。
+FUNCTION_UNITS = {name: tuple(units) for name, units in OLD_ARCHIVE_UNITS.items()}
 # 保留原编译单元命名习惯，使变体选择与成员名稳定。
 UNIT_PATHS = {
     f'{function}_m{lmul}': f'entries/{function}/glibc_m{lmul}.c'
     for function in FUNCTION_UNITS for lmul in (1, 2)
 }
-UNIT_PATHS.update({
-    'expvec_data': 'kernels/exp/expvec_data.c',
-    'logvec_data': 'kernels/log/logvec_data.c',
-    'logfvec_data': 'kernels/logf/logfvec_data.c',
-    'powfvec_data': 'kernels/powf/powfvec_data.c',
-    'trigvec_data': 'kernels/common/trigvec_data.c',
-    'sincosfvec_data': 'kernels/common/sincosfvec_data.c',
-    'expfvec_data': 'kernels/common/expfvec_data.c',
-})
+UNIT_PATHS.update(OLD_ARCHIVE_UNIT_PATHS)
 # 入口以相对路径包含核与共享头，不需要额外 -I 目录。
 SOURCE_DIRS = ()
 
@@ -234,7 +222,8 @@ def unit_experiment_flags(unit, variant):
         raise ValueError('六函数仅支持 baseline/cold/lifetime')
     flags = [SIXMATH_COLD]
     if base == 'lifetime':
-        flags.append(SIXMATH_EXPF_HOT if kernels[unit] == 'expf' else SIXMATH_HOT)
+        hot = kernels[unit]
+        flags.append(SIXMATH_EXPF_HOT if hot in OLD_ARCHIVE_EXP_HOT else SIXMATH_HOT)
     if uniform:
         flags.append(SIXMATH_TRIG_UNIFORM)
     return flags

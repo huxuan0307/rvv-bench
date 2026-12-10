@@ -29,6 +29,11 @@ def _load_script(name, relative):
 
 observer = _load_script('rounding_accuracy', 'accuracy/rounding_accuracy.py')
 group = _load_script('rounding_group_compare', 'accuracy/rounding_group_compare.py')
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'script'))
+import function_registry as registry  # noqa: E402
+
+# 示例 f32 函数由注册表给出，测试不写死名字。
+DIRECTED = registry.role('cell_directed')
 
 
 class GroupCompareTests(unittest.TestCase):
@@ -45,10 +50,10 @@ class GroupCompareTests(unittest.TestCase):
         self.make_run(self.cand, 'candidate')
 
     def make_run(self, directory, role):
-        functions = ('expf', 'pow')
+        functions = (DIRECTED, 'pow')
         group_rows, lane_rows, coverage = [], [], []
         for fn in functions:
-            width = 32 if fn == 'expf' else 64
+            width = registry.function_sew(fn)
             ty = 'I' if width == 32 else 'Q'
             digits = width // 4
             one = 0x3f800000 if width == 32 else 0x3ff0000000000000
@@ -63,7 +68,7 @@ class GroupCompareTests(unittest.TestCase):
                     specs = list(observer.expected_groups(fn, iface_num, m, 16, corpus, sem))
                     for rm in range(5):
                         for kind, gid, n, emit, incoming, inputs in specs:
-                            change = role == 'candidate' and fn == 'expf' and iface == 'Nx' and m == 1 and rm == 2 and kind == 'C'
+                            change = role == 'candidate' and fn == DIRECTED and iface == 'Nx' and m == 1 and rm == 2 and kind == 'C'
                             group_rows.append(dict(function=fn, interface=iface, lmul=m, frm=rm,
                                 kind=kind, group_id=gid, n=n, emitted=emit, incoming_vl=incoming,
                                 frm_after=rm, flags=17 if change else 1, errno=34 if change else 0))
@@ -132,11 +137,11 @@ class GroupCompareTests(unittest.TestCase):
         self.assertEqual(len(differences), 1)
         row = differences[0]
         self.assertEqual((row['function'], row['interface'], row['lmul'], row['frm'], row['kind'], row['group_id']),
-                         ('expf', 'Nx', '1', '2', 'C', '0'))
+                         (DIRECTED, 'Nx', '1', '2', 'C', '0'))
         self.assertEqual((row['baseline_fflags'], row['candidate_fflags'], row['fflags_xor']), ('1', '17', '16'))
         self.assertEqual((row['baseline_errno'], row['candidate_errno']), ('0', '34'))
         self.assertEqual((row['frm_after_differences'], row['fflags_differences'], row['errno_differences']), ('0', '1', '1'))
-        summary = next(r for r in summaries if tuple(r[k] for k in ('function', 'interface', 'lmul', 'frm', 'kind')) == ('expf', 'Nx', '1', '2', 'C'))
+        summary = next(r for r in summaries if tuple(r[k] for k in ('function', 'interface', 'lmul', 'frm', 'kind')) == (DIRECTED, 'Nx', '1', '2', 'C'))
         self.assertEqual((summary['groups_compared'], summary['any_state_differences'], summary['lane_bit_differences']), ('1', '1', '3'))
         self.assertEqual(sum(int(r['groups_compared']) for r in summaries), groups)
         self.assertTrue(all(len(r['comparator_sha256']) == 64 for r in data))
@@ -164,11 +169,11 @@ class GroupCompareTests(unittest.TestCase):
         original = group.manifest(self.cand)[0]
         self.assertNotIn('execution_sha256', original)
         execution = self.cand / 'execution.csv'
-        execution.write_text('function,guest_instructions\nexpf,123\n')
+        execution.write_text(f'function,guest_instructions\n{DIRECTED},123\n')
         with (self.cand / 'COMPLETE.csv').open('a') as stream:
             stream.write('execution_sha256,' + group.sha(execution) + '\n')
         self.assertEqual(group.manifest(self.cand)[0]['execution_sha256'], group.sha(execution))
-        execution.write_text('function,guest_instructions\nexpf,124\n')
+        execution.write_text(f'function,guest_instructions\n{DIRECTED},124\n')
         with self.assertRaisesRegex(ValueError, 'execution.csv.*SHA-256'):
             group.manifest(self.cand)
 
@@ -216,7 +221,7 @@ class GroupCompareTests(unittest.TestCase):
         original = {r['role']: r['value'] for r in group.rows(self.cand / 'COMPLETE.csv', ('role', 'value'))}
         for key, value in (('run_role', 'baseline'), ('environment_sha256', 'e' * 64),
                            ('observer_sha256', 'e' * 64), ('archive_sha256', 'a' * 64),
-                           ('functions', 'expf')):
+                           ('functions', DIRECTED)):
             with self.subTest(field=key):
                 info = dict(original)
                 info[key] = value

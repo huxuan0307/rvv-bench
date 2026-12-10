@@ -1,6 +1,6 @@
 # 实验候选：cosf f32 九源迁移
 
-`single/libmvec/algo-migration/` 是 rvv-bench 中的独立 benchmark 实验快照，用来归档、筛选和测量 libmvec 候选实现：它不修改已安装的库，也不是 glibc/GCC 的正式 SDK 或发布物。本目录的 `cosf` 交付覆盖九个上游来源：`glibc`、`x86_svml`、`arm_advsimd`、`arm_sve`、`sleef_3.5ulp`、`amd_aocl`、`highway`、`core-math`、`rlibm`。每个来源构建出一个可显式链接的静态归档，交给延迟、吞吐和精度三套框架使用；构建成功只说明编译、链接与符号契约成立，不说明数值、ABI 或性能已经验收。
+`single/libmvec/algo-migration/` 是 rvv-bench 中的独立 benchmark 实验快照，用来归档、筛选和测量 libmvec 候选实现：它不修改已安装的库，也不是 glibc/GCC 的正式 SDK 或发布物。本目录的 binary32 交付有两个函数：`cosf`（九源）与 `logf`（Rivos veclibm）；`expf` 只有 harness 登记，没有迁移交付。`cosf` 交付覆盖九个上游来源：`glibc`、`x86_svml`、`arm_advsimd`、`arm_sve`、`sleef_3.5ulp`、`amd_aocl`、`highway`、`core-math`、`rlibm`。每个来源构建出一个可显式链接的静态归档，交给延迟、吞吐和精度三套框架使用；构建成功只说明编译、链接与符号契约成立，不说明数值、ABI 或性能已经验收。
 
 ## 目录布局（九源统一，函数优先）
 
@@ -23,6 +23,18 @@ algo-migration/
 - `cosf/<来源>-cosf_m{1,2,4,8}.c` 是四个彼此独立的翻译单元：每格只定义自己的 `_ZGV{L}Nxv_cosf`，不引用别的格，也不共享 `*_impl.h`。m4/m8 需要 f64 工作类型时，格内自行加宽或拆成两个半区，不降级成多次 m1/m2 调用。
 - `entries/cosf/glibc_m{1,2}.c` 这两个旧模板保留：它们是旧归档构建器（`script/build_oldarchive.py`）十函数 glibc 候选的一部分，cosf 九源正式交付不经过它们；新旧布局在同一目录并存，由构建参数选择。
 - `entries/<函数>/` + `kernels/<函数>/` 双层布局仍被统一构建器兜底支持（函数优先文件不存在时才走它），非 cosf 函数继续使用该布局；cosf 九源已全部迁到上述函数优先布局。
+
+## binary32 logf 候选布局
+
+`logf` 与 `cosf` 并列使用同一套函数优先布局，`script/migration/build_candidate_archive.py` 已支持：`header/<来源>-logf.h`、`common/<来源>/<来源>-logf-tables.c`、`logf/<来源>-logf_m{1,2,4,8}.c`（四格 VLA-nomask 入口 `_ZGV{L}Nxv_logf`）。逐源许可与出处见 [LICENSES.md](LICENSES.md)；构建用 `--functions logf --lmuls 1,2,4,8`。本目录不含 `expf` 的迁移交付：`expf` 只在前置提交里带 harness 登记与内部测试契约（`tests/unit/batch01_unit.c` 的冻结语义输入、`expf-unit.h` 语料），不走本目录的候选构建。
+
+## 调用与外置语料契约
+
+候选归档对三套框架都只是显式链接的静态库；框架不读候选目录内部状态，也不从任务编号推断输入：
+
+- 配对延迟/吞吐：`script/latency/build_latency.py --protocol paired --functions <函数名> --math-archive <归档> --data-dir <冻结输入目录> --header-sha-file <冻结输入目录>/SHA256SUMS`。`--functions` 必填（构建器与 `script/latency/iterate_paired.py` 都不隐式选函数）；binary32 家族追加 `--lmuls 1,2,4,8 --cells vla-nomask`。
+- 精度：`script/accuracy/rounding_accuracy.py run --gcc … --archive … --scalar-libm … --headers-dir <冻结 unit 语料目录> --build-dir … --run-dir … --role candidate --functions logf --nx-only --lmuls 1,2,4,8 --samples <N>` 采集（片段，公共必填选项如工具链、候选归档、构建与运行目录以 `…` 省略；`logf-unit.h`：`DATA_COUNT` 100608、2 条语义输入来自 `tests/unit/batch01_unit.c`）。`analyze` 产出逐 lane CSV 后，用 `script/accuracy/mpfr_accuracy.py <lanes.csv> --cell-gate --complete <COMPLETE.csv> --oracle-dir <同一冻结目录> --functions logf --lmuls 1,2,4,8 --samples <N> --groups <groups.csv.gz> --semantics <batch01_unit.c> --out-dir <目录>` 判 1.0/3.5 ULP 双门：`expf`/`logf` 语料无语义表，cell 门强制 `--groups`（须与采集注册的 groups 摘要一致）并要求 `--semantics` 指向 `tests/unit/batch01_unit.c`。两处都要显式 `--functions logf`：`rounding_accuracy.py` 的默认函数集为空，`mpfr_accuracy.py` 的 cell 门默认只到 `cosf`。
+- 外置语料：性能头是 `<函数>.h`（如 `logf.h`，8 位十六进制字加 `U` 后缀），经 `build_latency.py --data-dir/--header-sha-file` 传入；精度 unit 头是 `<函数>-unit.h`（如 `logf-unit.h`），经 `rounding_accuracy.py --headers-dir` 与 `mpfr_accuracy.py --oracle-dir` 传入。语料不入库，构建与测量只核对 SHA256，不复制或改写。
 
 ## 九个 cosf 来源
 
@@ -73,7 +85,7 @@ python3 -B single/libmvec/script/migration/build_candidate_archive.py \
 - 工具要求：Python 3.10+；支持 RVV 1.0 和 `-mrvv-max-lmul` 的 RV64 GCC；同目录有 `ar`、`gcc-nm`、`readelf`。
 - 只编译，不运行目标、不启动模拟器、不安装或修改任何库；`--help` 不写文件；输出目录已存在或位于源码树内会被拒绝。
 - 构建期间会前后核对源码、快照、构建器和工具哈希；源文件、依赖或工具发生变化即失败，失败打印 `ARCHIVE_REJECTED` 并返回非零，不能把被拒的构建当成候选。
-- 旧布局兜底仍保留：函数优先文件不存在时，构建器查 `entries/<函数>/<来源>_m<格>.c` 与 `kernels/<函数>/`；非 cosf 函数继续使用它，cosf 九源不再走这条路径。
+- 旧布局兜底仍保留：函数优先文件不存在时，构建器查 `entries/<函数>/<来源>_m<格>.c` 与 `kernels/<函数>/`；`cosf` 九源与 `logf` 候选都走函数优先布局，其余旧候选继续使用兜底。
 
 ## 符号与接口约定
 
@@ -86,7 +98,7 @@ python3 -B single/libmvec/script/migration/build_candidate_archive.py \
 
 ## 旧布局来源（保持原状）
 
-本次迁移只覆盖 `cosf` 的九源函数优先交付。其余候选继续使用旧布局和旧接口，不在本轮改写：
+本轮函数优先交付覆盖 `cosf`（九源）与 `logf`（veclibm）；其余候选继续使用旧布局和旧接口，不在本轮改写：
 
 - `glibc` 旧候选：double `sin`/`cos`/`log`/`exp`/`pow` 与 binary32 `sinf`/`cosf`/`logf`/`expf`/`powf`（十函数；其中旧 `cosf` 模板只作为 `build_oldarchive.py` 的兼容编译单元保留，cosf 正式候选见九源函数优先布局）。它们仍是 m1/m2、定长/Nx 的**无掩码** `_ZGV` 定义，另有旧 array 入口（如 `expvec_m1`），没有掩码入口和私有 `_len` 入口。
 - 其中 `sin`/`cos`/`sinf`（以及旧布局的 `cosf` 模板）的算法仍由共享的 `kernels/common/trigvec_impl.h`、`trigfvec_impl.h` 参数化，因此没有各自的 `kernels/<函数>/glibc.c`，入口直接包含共享核；cosf 九源函数优先交付不依赖这两个头，也不依赖 `kernels/common/sincosfvec_data.c`。

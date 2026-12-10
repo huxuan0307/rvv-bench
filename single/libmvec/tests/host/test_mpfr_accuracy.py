@@ -29,6 +29,11 @@ def _load_script(name, relative):
     return module
 
 a = _load_script('mpfr_accuracy', 'accuracy/mpfr_accuracy.py')
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'script'))
+import function_registry as registry  # noqa: E402
+
+# 闭合形式 log 标志门使用的 f32 函数由注册表给出。
+PEER = registry.role('cell_peer')
 
 
 class ExactTest(unittest.TestCase):
@@ -103,7 +108,7 @@ class MpfrTest(unittest.TestCase):
                     match = re.search(r"static const uint(?:32|64)_t\s+" + array + r"\[[^\]]+\]\s*=\s*\{(.*?)\};", text, re.S)
                     return int(re.search(r"0x([0-9a-fA-F]+)", match[1])[1], 16)
                 x, z, ref = (first(k) for k in ("input_bits", "second_bits", "reference_bits"))
-                fmt = a.B32 if name in ("logf", "expf") else a.B64
+                fmt = a.B32 if registry.function_sew(name) == 32 else a.B64
                 b256, _, s256 = self.mpfr.bounds(name, x, z, fmt, 256)
                 b512, signs, s512 = self.mpfr.bounds(name, x, z, fmt, 512)
                 self.assertEqual((s256, s512), ("ok", "ok"))
@@ -541,11 +546,11 @@ class CertifyPointTest(unittest.TestCase):
         self.assertEqual(self.certify("exp", ninf, None, 0, 1).category, "expected_zero")
         self.assertEqual(self.certify("exp", pinf, None, pinf, 1).category, "expected_inf")
         # binary32 path: same policy, 8-hex input/output fields.
-        self.assertEqual(self.certify("logf", 0, None, 0xff800000, 1,
+        self.assertEqual(self.certify(PEER, 0, None, 0xff800000, 1,
                                       fmt=a.B32).category, "expected_inf")
-        self.assertEqual(self.certify("logf", 0x3f800000, None, 0, 1,
+        self.assertEqual(self.certify(PEER, 0x3f800000, None, 0, 1,
                                       fmt=a.B32).category, "expected_zero")
-        self.assertEqual(self.certify("logf", 0xbf800000, None, 0x7fc00000, 1,
+        self.assertEqual(self.certify(PEER, 0xbf800000, None, 0x7fc00000, 1,
                                       fmt=a.B32).category, "expected_qnan")
 
     def test_cross_binade_uses_conservative_spacing(self):
@@ -570,7 +575,7 @@ class CertifyPointTest(unittest.TestCase):
 
 
 class LogfCellFlagTest(unittest.TestCase):
-    """Closed-form logf fflags contract (no MPFR needed)."""
+    """Closed-form log-like fflags contract (no MPFR needed)."""
 
     def test_required_flags_cover_the_whole_input_domain(self):
         cases = {
@@ -586,22 +591,22 @@ class LogfCellFlagTest(unittest.TestCase):
         }
         for x_bits, expected in cases.items():
             with self.subTest(x_bits="%08x" % x_bits):
-                self.assertEqual(a._logf_required_flags(x_bits), expected)
+                self.assertEqual(a._cell_log_required_flags(x_bits), expected)
 
     def test_negative_zero_is_divide_by_zero_not_invalid(self):
-        self.assertEqual(a._logf_required_flags(0x80000000), a.LOG_FLAG_DZ)
+        self.assertEqual(a._cell_log_required_flags(0x80000000), a.LOG_FLAG_DZ)
         self.assertEqual(a.LOG_FLAG_NX, 1)
         self.assertEqual(a.LOG_FLAG_DZ, 8)
         self.assertEqual(a.LOG_FLAG_INVALID, 16)
 
 
 class LogfCellCertifyTest(unittest.TestCase):
-    """certify_cell logf special values; the numeric tiers stay n/a there."""
+    """certify_cell log-like special values; the numeric tiers stay n/a there."""
 
     PRECISIONS = (512, 1024, 2048)
 
     def certify(self, x, y):
-        return a.certify_cell(None, "logf", x, y, self.PRECISIONS)
+        return a.certify_cell(None, PEER, x, y, self.PRECISIONS)
 
     def test_zero_input_expects_negative_infinity(self):
         for x_bits in (0x00000000, 0x80000000):
@@ -651,9 +656,9 @@ class LogfCellCertifyTest(unittest.TestCase):
         except (RuntimeError, OSError) as exc:
             raise unittest.SkipTest("host MPFR unavailable: %s" % exc)
         # log(2) = 0.69314718056 -> 0x3F317218 under RNE.
-        good = a.certify_cell(mpfr, "logf", 0x40000000, 0x3F317218, self.PRECISIONS)
+        good = a.certify_cell(mpfr, PEER, 0x40000000, 0x3F317218, self.PRECISIONS)
         self.assertEqual((good["semantic"], good["verdict_1_0"]), ("pass", "pass"))
-        bad = a.certify_cell(mpfr, "logf", 0x40000000, 0x3F317219, self.PRECISIONS)
+        bad = a.certify_cell(mpfr, PEER, 0x40000000, 0x3F317219, self.PRECISIONS)
         self.assertEqual(bad["verdict_1_0"], "fail")
 
 
