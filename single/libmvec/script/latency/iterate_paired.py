@@ -41,6 +41,7 @@ from function_registry import (  # noqa: E402
 )
 REPO = HERE.parents[1]
 PY = sys.executable
+DEFAULT_DRAM_INI = REPO / 'config' / 'dramsim3-ddr4-2ch.ini'
 
 # 迭代档位：fast 只压窗口，不减少稳态窗口数，也不改协议口径。
 PROFILES = {
@@ -84,7 +85,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument('--header-sha-file', default=None, help='冻结输入 SHA256SUMS')
     ap.add_argument('--emu', required=True, help='动态链接的 gsim 可执行文件')
     ap.add_argument('--reference', required=True, help='DiffTest 参考共享库')
-    ap.add_argument('--dramsim3-ini', required=True, help='DRAMSim3 配置')
+    ap.add_argument('--dramsim3-ini', default=None,
+                    help='DRAMSim3 配置；省略时用 config/dramsim3-ddr4-2ch.ini')
     ap.add_argument('--functions', required=True,
                     help='逗号分隔的函数名（必填，不隐式选函数）；已注册：'
                          + ','.join(REGISTERED_PAIRED_FUNCTIONS))
@@ -289,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
                            Path(single.wire_out))
         return 0
     args = parse_args(argv)
+    if args.dramsim3_ini is None:
+        args.dramsim3_ini = str(DEFAULT_DRAM_INI)
     if args.jobs < 1:
         raise SystemExit('--jobs 必须 ≥ 1')
     functions = [name.strip() for name in args.functions.split(',') if name.strip()]
