@@ -47,8 +47,11 @@ script/function_registry.py  加载、导入期校验、派生常量
 | `latency.latency_only` | 是否只登记延迟探针、不登记吞吐孪生 |
 | `latency.auto` | 是否有自动向量化探针 |
 | `accuracy.cell` | 是否有 f32 单格精度语料与 `cell` 记录 |
-| `accuracy.legacy` | 是否列入旧精度链（当前为空） |
-| `accuracy.extra` | 是否列入附加精度链（当前为空） |
+| `accuracy.legacy` | 是否列入旧精度链（binary64 的 sin/cos/log/exp/pow） |
+| `accuracy.extra` | 是否列入附加精度链（binary64 的 atan/acos/log10/atan2） |
+| `accuracy.fixture` | legacy/extra 精度语料身份：`fixture{header,count,limit,sha256}` |
+| `accuracy.arrays` | legacy/extra 语料数组名：`{input,second,reference}`，一元函数的 `second` 为 null |
+| `accuracy.perf_sha256` | 可选的 1024 点 perf 冻结头 SHA256；legacy 的五个 binary64 函数有 |
 | `cell` | 单格语料记录：`fixture{header,count,limit,sha256}`、`count_macro`、`x_array`、`ref_array`、`manifest`、`semantics`、`hard_gate`、`state_model`（`cos`/`exp`/`log`）、`semantic_model`（`default`/`exp`）、`truth`（真值函数名） |
 | `gate` | 门禁夹具记录：`fixture{header,count,limit,sha256}`、`count_macro`、`limit_macro`、`kind`（1–6）、`single`、`binary`、`semantic_unit`、`semantic_section`、`semantic_pairs`（冻结语义样本条数）、`group`、`array_case`、`nx_case`、`log_input`、`cos_case`、`oracle_x`、`oracle_ref`、`physical_unit` |
 
@@ -76,6 +79,9 @@ script/function_registry.py  加载、导入期校验、派生常量
 - `sew ∈ {32,64}`，`lmuls` 严格递增；
 - fixture 的 `sha256` 为 64 位小写十六进制；
 - `build.binary == gate.binary`；`accuracy.cell` 为真时必须有合法的 `cell`；
+- `accuracy.legacy` / `accuracy.extra` 为真时必须有合法的 `accuracy.fixture` 与
+  `accuracy.arrays`，且不能同时设 `accuracy.cell`；`accuracy.perf_sha256` 若存在必须是
+  64 位小写十六进制；
 - 角色必须指向已注册函数并满足能力要求。
 
 ## 新增一个函数
@@ -84,8 +90,9 @@ script/function_registry.py  加载、导入期校验、派生常量
    `gate_order`）。
 2. 若参与配对协议，在 `latency/paired_registry.h` 的宏表登记探针（C 侧只认
    `_ZGV{L}Nxv_<fn>` / `_ZGV{L}Nxvv_<fn>`）。
-3. 若有精度语料/门禁，准备对应头文件与清单，把长度、限值与 SHA256 写进 `cell`
-   或 `gate`；SHA256 必须来自复核过的夹具，不能由测试自己算出来当真值。
+3. 若有精度语料/门禁，准备对应头文件与清单，把长度、限值与 SHA256 写进 `cell`、
+   `gate` 或 `accuracy.fixture`，并在 `accuracy.arrays` 写明数组名；SHA256 必须来自
+   复核过的夹具，不能由测试自己算出来当真值。
 4. 主机测试用角色或能力派生期望值（见 `tests/host/test_cell_accuracy.py` 等），
    不新增函数名字面量；新增测试要覆盖“换函数名仍可运行”的参数化路径。
 5. 跑相关主机测试与 `python3 -m py_compile`（含 `build.py --help`）。

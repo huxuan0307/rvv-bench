@@ -31,6 +31,7 @@ def _load_script(name, relative):
 a = _load_script('mpfr_accuracy', 'accuracy/mpfr_accuracy.py')
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'script'))
 import function_registry as registry  # noqa: E402
+import host_params  # noqa: E402
 
 # 闭合形式 log 标志门使用的 f32 函数由注册表给出。
 PEER = registry.role('cell_peer')
@@ -195,74 +196,95 @@ def csv_text(records):
     return out.getvalue()
 
 
-def rows():
-    return [dict(function="sin", interface="Nx", lmul="1", sample_id="C0", frm=str(i),
-                 x_bits="403a1ce76a5bc65c", z_bits="", y_bits="3fea942fd12cb9c5",
-                 ref_bits="3fea942fd12cb9c5") for i in range(5)]
+class _CsvCases:
+    """One width's frozen CSV fixture, shared by the f32/f64 concrete cases."""
 
+    sew = 32
 
-class CsvTest(unittest.TestCase):
+    @property
+    def csv(self):
+        return host_params.CSV_FIXTURES[self.sew]
+
+    def rows(self):
+        return [dict(function=self.csv['function'], interface="Nx", lmul="1", sample_id="C0",
+                     frm=str(i), x_bits=self.csv['x_bits'], z_bits='',
+                     y_bits=self.csv['y_bits'], ref_bits=self.csv['y_bits']) for i in range(5)]
+
+    def expected(self, count=1):
+        return {(self.csv['function'], "Nx", "1"): count}
+
     def parse(self, data, expected=None):
-        expected = expected or {("sin", "Nx", "1"): 1}
+        expected = expected or self.expected()
         return list(a.groups(csv.DictReader(io.StringIO(csv_text(data))), expected))
 
     def test_valid_and_missing_or_duplicate(self):
-        group = self.parse(rows())
+        group = self.parse(self.rows())
         self.assertEqual(len(group), 1)
         with self.assertRaisesRegex(ValueError, "missing"):
-            self.parse(rows()[:-1])
+            self.parse(self.rows()[:-1])
         with self.assertRaisesRegex(ValueError, "duplicate frm"):
-            self.parse(rows()+[rows()[0]])
+            self.parse(self.rows()+[self.rows()[0]])
         with self.assertRaisesRegex(ValueError, "duplicate or non-contiguous"):
-            self.parse(rows()+[dict(r, sample_id="C1") for r in rows()]+rows(), {("sin", "Nx", "1"): 2})
+            self.parse(self.rows()+[dict(r, sample_id="C1") for r in self.rows()]+self.rows(), self.expected(2))
 
     def test_missing_ids_and_blocks(self):
         with self.assertRaisesRegex(ValueError, "empty input"):
             self.parse([])
         with self.assertRaisesRegex(ValueError, "expected 2 corpus IDs"):
-            self.parse(rows(), {("sin", "Nx", "1"): 2})
+            self.parse(self.rows(), self.expected(2))
         with self.assertRaisesRegex(ValueError, "out of range"):
-            self.parse([dict(r, sample_id="C1") for r in rows()])
+            self.parse([dict(r, sample_id="C1") for r in self.rows()])
         with self.assertRaisesRegex(ValueError, "missing expected scopes"):
-            self.parse(rows(), {("sin", "Nx", "1"): 1, ("sin", "array", "1"): 1})
+            self.parse(self.rows(), {**self.expected(), (self.csv['function'], "array", "1"): 1})
         with self.assertRaisesRegex(ValueError, "block repeated"):
-            self.parse(rows()+[dict(r, interface="array") for r in rows()]+rows(), {("sin", "Nx", "1"): 1, ("sin", "array", "1"): 1})
+            self.parse(self.rows()+[dict(r, interface="array") for r in self.rows()]+self.rows(),
+                       {**self.expected(), (self.csv['function'], "array", "1"): 1})
         # Semantic rows do not fill a corpus hole.
-        semantic = [dict(r, sample_id="S0:0", ref_bits="") for r in rows()]
+        semantic = [dict(r, sample_id="S0:0", ref_bits="") for r in self.rows()]
         with self.assertRaisesRegex(ValueError, "expected 2 corpus IDs"):
-            self.parse(rows()+semantic, {("sin", "Nx", "1"): 2})
+            self.parse(self.rows()+semantic, self.expected(2))
 
     def test_optional_legacy_ulp_column_validated_only(self):
         output = io.StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=a.FIELDS + ("rne_ref_ulp",))
         writer.writeheader()
-        writer.writerows([dict(row, rne_ref_ulp="123") for row in rows()])
-        groups = list(a.groups(csv.DictReader(io.StringIO(output.getvalue())), {("sin", "Nx", "1"): 1}))
+        writer.writerows([dict(row, rne_ref_ulp="123") for row in self.rows()])
+        groups = list(a.groups(csv.DictReader(io.StringIO(output.getvalue())), self.expected()))
         self.assertEqual(len(groups), 1)
         text = output.getvalue().replace(",123", ",-1")
         with self.assertRaisesRegex(ValueError, "unsigned decimal"):
-            list(a.groups(csv.DictReader(io.StringIO(text)), {("sin", "Nx", "1"): 1}))
+            list(a.groups(csv.DictReader(io.StringIO(text)), self.expected()))
 
     def test_reference_and_input_consistency(self):
-        r = rows()
-        r[1]["x_bits"] = "403a1ce76a5bc65d"
+        width = 8 if self.csv['function'] in a.CELL_FUNCTIONS else 16
+        r = self.rows()
+        r[1]["x_bits"] = f"{int(self.csv['x_bits'], 16) + 1:0{width}x}"
         with self.assertRaisesRegex(ValueError, "differs"):
             self.parse(r)
-        r = rows()
-        r[0]["ref_bits"] = "3fea942fd12cb9c6"
+        r = self.rows()
+        r[0]["ref_bits"] = f"{int(self.csv['y_bits'], 16) + 1:0{width}x}"
         with self.assertRaisesRegex(ValueError, "differs"):
             self.parse(r)
-        r = rows()
-        r[0]["z_bits"] = "0000000000000000"
+        r = self.rows()
+        r[0]["z_bits"] = "0" * width
         with self.assertRaisesRegex(ValueError, "unary"):
             self.parse(r)
 
     def test_end_to_end_analysis(self):
-        key, group = self.parse(rows())[0]
+        key, group = self.parse(self.rows())[0]
         category, ref, comparisons, errors, precision = a.analyze_group(a.MPFR(), key, group, (256, 512))
         self.assertEqual((category, ref, precision), ("normal_range", "match", 256))
         self.assertEqual(set(comparisons.values()), {"tie"})
         self.assertEqual(set(errors.values()), {"le_0.5"})
+
+
+class CsvTest(_CsvCases, unittest.TestCase):
+    sew = 32
+
+
+@unittest.skipUnless(host_params.enabled(64), 'binary64 CSV fixture is not enabled')
+class Csv64Test(_CsvCases, unittest.TestCase):
+    sew = 64
 
 
 class CliTest(unittest.TestCase):
@@ -281,7 +303,9 @@ class CliTest(unittest.TestCase):
                                  x_bits=f"{xx:016x}", z_bits="", y_bits=f"{rr:016x}", ref_bits=f"{rr:016x}"))
         # Synthetic outputs: all five modes copy the frozen RNE reference.
         # This tests plumbing, not target rounding-mode behavior.
-        data.extend(dict(row, sample_id="S0:0", x_bits="0000000000000000", y_bits="7ff0000000000000", ref_bits="") for row in rows())
+        data.extend(dict(function="sin", interface="Nx", lmul="1", sample_id="S0:0",
+                         frm=str(i), x_bits="0000000000000000", z_bits="",
+                         y_bits="7ff0000000000000", ref_bits="") for i in range(5))
         cls.text = csv_text(data)
         cls.args = ["-", "--oracle-dir", str(cls.root), "--profile", "perf", "--functions", "sin",
                     "--interfaces", "Nx", "--lmuls", "1", "--precisions", "256"]
@@ -533,7 +557,16 @@ class CertifyPointTest(unittest.TestCase):
         self.assertEqual((cert.verdict, cert.upper, cert.lower),
                          ("fail", Fraction(9, 4), Fraction(9, 4)))
 
-    def test_other_function_and_binary32_specials(self):
+    def test_binary32_specials(self):
+        # binary32 path: same policy, 8-hex input/output fields.
+        self.assertEqual(self.certify(PEER, 0, None, 0xff800000, 1,
+                                      fmt=a.B32).category, "expected_inf")
+        self.assertEqual(self.certify(PEER, 0x3f800000, None, 0, 1,
+                                      fmt=a.B32).category, "expected_zero")
+        self.assertEqual(self.certify(PEER, 0xbf800000, None, 0x7fc00000, 1,
+                                      fmt=a.B32).category, "expected_qnan")
+
+    def test_other_function_specials(self):
         qnan = 0x7ff8000000000000
         pinf = 0x7ff0000000000000
         ninf = 0xfff0000000000000
@@ -545,13 +578,6 @@ class CertifyPointTest(unittest.TestCase):
         self.assertEqual(self.certify("cos", 0, None, one, 1).category, "ulp")
         self.assertEqual(self.certify("exp", ninf, None, 0, 1).category, "expected_zero")
         self.assertEqual(self.certify("exp", pinf, None, pinf, 1).category, "expected_inf")
-        # binary32 path: same policy, 8-hex input/output fields.
-        self.assertEqual(self.certify(PEER, 0, None, 0xff800000, 1,
-                                      fmt=a.B32).category, "expected_inf")
-        self.assertEqual(self.certify(PEER, 0x3f800000, None, 0, 1,
-                                      fmt=a.B32).category, "expected_zero")
-        self.assertEqual(self.certify(PEER, 0xbf800000, None, 0x7fc00000, 1,
-                                      fmt=a.B32).category, "expected_qnan")
 
     def test_cross_binade_uses_conservative_spacing(self):
         # Truth interval spans 1.0: spacing below is 2**-53, above 2**-52.
@@ -846,12 +872,18 @@ class GenerateHeadersTest(unittest.TestCase):
                          [0x3fe921fb54442d18])
 
 
-class GateParserTest(unittest.TestCase):
+class _GateParserCases:
+    sew = 32
+
+    @property
+    def csv(self):
+        return host_params.CSV_FIXTURES[self.sew]
+
     def csv_rows(self, modes=("RNE",), sample_id="C0"):
-        return [dict(function="sin", interface="Nx", lmul="1",
+        return [dict(function=self.csv['function'], interface="Nx", lmul="1",
                      sample_id=sample_id, frm=mode,
-                     x_bits="403a1ce76a5bc65c", z_bits="",
-                     y_bits="3fea942fd12cb9c5", ref_bits="3fea942fd12cb9c5")
+                     x_bits=self.csv['x_bits'], z_bits='',
+                     y_bits=self.csv['y_bits'], ref_bits=self.csv['y_bits'])
                 for mode in modes]
 
     def parse(self, rows, expected, modes=("RNE",)):
@@ -863,12 +895,21 @@ class GateParserTest(unittest.TestCase):
                              expected, modes=modes))
 
     def test_rne_only_and_missing_rne(self):
-        expected = {("sin", "Nx", "1"): 1}
+        expected = {(self.csv['function'], "Nx", "1"): 1}
         self.assertEqual(len(self.parse(self.csv_rows(), expected)), 1)
         with self.assertRaisesRegex(ValueError, "not expected in this run"):
             self.parse(self.csv_rows(("RTZ",)), expected)
         with self.assertRaisesRegex(ValueError, "expected 2 corpus IDs"):
-            self.parse(self.csv_rows(), {("sin", "Nx", "1"): 2})
+            self.parse(self.csv_rows(), {(self.csv['function'], "Nx", "1"): 2})
+
+
+class GateParserTest(_GateParserCases, unittest.TestCase):
+    sew = 32
+
+
+@unittest.skipUnless(host_params.enabled(64), 'binary64 gate parser is not enabled')
+class GateParser64Test(_GateParserCases, unittest.TestCase):
+    sew = 64
 
 
 class GateCliTest(unittest.TestCase):

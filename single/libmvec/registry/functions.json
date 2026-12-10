@@ -57,8 +57,20 @@
       },
       "accuracy": {
         "cell": false,
-        "legacy": false,
-        "extra": false
+        "legacy": true,
+        "extra": false,
+        "fixture": {
+          "header": "log-unit.h",
+          "count": 104965,
+          "limit": 1,
+          "sha256": "e07f8f882e82a1000fe2e785199bf0ebba2872e1f6a900decb0ccd2217b5e208"
+        },
+        "arrays": {
+          "input": "unit_input",
+          "second": null,
+          "reference": "unit_reference"
+        },
+        "perf_sha256": "082b728a147dc0aa8a954fc9dcd4b8c9786691240f2a669c1d3a2248a966c5b3"
       },
       "gate": {
         "fixture": {
@@ -99,15 +111,27 @@
         "gcc_abi": true
       },
       "latency": {
-        "paired": false,
+        "paired": true,
         "f32": false,
         "latency_only": false,
-        "auto": false
+        "auto": true
       },
       "accuracy": {
         "cell": false,
-        "legacy": false,
-        "extra": false
+        "legacy": true,
+        "extra": false,
+        "fixture": {
+          "header": "exp-unit.h",
+          "count": 102039,
+          "limit": 1,
+          "sha256": "86b1414a952b04f5e30f62ba78e441dfc11b51f83a3fa65889c84e354cf64274"
+        },
+        "arrays": {
+          "input": "unit_input",
+          "second": null,
+          "reference": "unit_reference"
+        },
+        "perf_sha256": "ff3a201b449ae48cb1042075245e9d356602c255aecf34d4d31b4ad802115f25"
       },
       "gate": {
         "fixture": {
@@ -148,15 +172,27 @@
         "gcc_abi": true
       },
       "latency": {
-        "paired": false,
+        "paired": true,
         "f32": false,
         "latency_only": false,
-        "auto": false
+        "auto": true
       },
       "accuracy": {
         "cell": false,
-        "legacy": false,
-        "extra": false
+        "legacy": true,
+        "extra": false,
+        "fixture": {
+          "header": "trigvec-unit-data.h",
+          "count": 103084,
+          "limit": 1,
+          "sha256": "247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d"
+        },
+        "arrays": {
+          "input": "trig_unit_input",
+          "second": null,
+          "reference": "trig_unit_sin"
+        },
+        "perf_sha256": "b11fcecdf5ff37e6c480a7a7fe2d749c2e15884bd36b3e82bba9b91d32f5090e"
       },
       "gate": {
         "fixture": {
@@ -204,8 +240,20 @@
       },
       "accuracy": {
         "cell": false,
-        "legacy": false,
-        "extra": false
+        "legacy": true,
+        "extra": false,
+        "fixture": {
+          "header": "trigvec-unit-data.h",
+          "count": 103084,
+          "limit": 1,
+          "sha256": "247d2680e11043be5dd3c7a77639c948071362a68f44980fb8e38d148d1bae6d"
+        },
+        "arrays": {
+          "input": "trig_unit_input",
+          "second": null,
+          "reference": "trig_unit_cos"
+        },
+        "perf_sha256": "7e15440503cf2390d746f22770934be6b2c1fd18abe7d2308fa4bc19649ad82f"
       },
       "gate": {
         "fixture": {
@@ -253,8 +301,20 @@
       },
       "accuracy": {
         "cell": false,
-        "legacy": false,
-        "extra": false
+        "legacy": true,
+        "extra": false,
+        "fixture": {
+          "header": "powvec_unit_data.h",
+          "count": 124238,
+          "limit": 1,
+          "sha256": "a4dbbb9daea603282f8f4df2734cf18e1075fc5adaff02c2a4fb7e5ff187898e"
+        },
+        "arrays": {
+          "input": "powvec_unit_x",
+          "second": "powvec_unit_z",
+          "reference": "powvec_unit_reference"
+        },
+        "perf_sha256": "209978106882fd781cf10e83f003d1bb644600e2460e607597bdb21f05a59978"
       },
       "gate": {
         "fixture": {
@@ -529,7 +589,7 @@
         "gcc_abi": true
       },
       "latency": {
-        "paired": false,
+        "paired": true,
         "f32": false,
         "latency_only": false,
         "auto": false
@@ -537,7 +597,18 @@
       "accuracy": {
         "cell": false,
         "legacy": false,
-        "extra": false
+        "extra": true,
+        "fixture": {
+          "header": "log10.h",
+          "count": 1024,
+          "limit": 0,
+          "sha256": "65edb80043ef74474bdb5bac3ab1f8cda4d1e1be0fbf0ca2bebbf0d2941523a6"
+        },
+        "arrays": {
+          "input": "input_bits",
+          "second": null,
+          "reference": "reference_bits"
+        }
       }
     },
     {
@@ -554,7 +625,7 @@
         "gcc_abi": true
       },
       "latency": {
-        "paired": false,
+        "paired": true,
         "f32": false,
         "latency_only": false,
         "auto": false
@@ -562,7 +633,18 @@
       "accuracy": {
         "cell": false,
         "legacy": false,
-        "extra": false
+        "extra": true,
+        "fixture": {
+          "header": "atan.h",
+          "count": 1024,
+          "limit": 0,
+          "sha256": "8a04a576598909c1212e54395e285f770477d13af41d055a17fd47188945469f"
+        },
+        "arrays": {
+          "input": "input_bits",
+          "second": null,
+          "reference": "reference_bits"
+        }
       }
     },
     {
@@ -579,7 +661,7 @@
         "gcc_abi": true
       },
       "latency": {
-        "paired": false,
+        "paired": true,
         "f32": false,
         "latency_only": false,
         "auto": false
@@ -587,7 +669,18 @@
       "accuracy": {
         "cell": false,
         "legacy": false,
-        "extra": false
+        "extra": true,
+        "fixture": {
+          "header": "atan2.h",
+          "count": 1024,
+          "limit": 0,
+          "sha256": "3f49c37d21c34814ff107d5440897a474975008da84c006db4ba01ad8298eb00"
+        },
+        "arrays": {
+          "input": "input_bits",
+          "second": "second_bits",
+          "reference": "reference_bits"
+        }
       }
     },
     {
@@ -604,7 +697,7 @@
         "gcc_abi": true
       },
       "latency": {
-        "paired": false,
+        "paired": true,
         "f32": false,
         "latency_only": false,
         "auto": false
@@ -612,7 +705,18 @@
       "accuracy": {
         "cell": false,
         "legacy": false,
-        "extra": false
+        "extra": true,
+        "fixture": {
+          "header": "acos.h",
+          "count": 1024,
+          "limit": 0,
+          "sha256": "8db89b881800aa8de5c6ed36382cd0247aee1fc7d1eb3ea78ced9057e6222b28"
+        },
+        "arrays": {
+          "input": "input_bits",
+          "second": null,
+          "reference": "reference_bits"
+        }
       }
     }
   ]

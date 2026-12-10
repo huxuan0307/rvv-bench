@@ -32,6 +32,8 @@ mkdir -p "$RUN/tmp"
 
 主机测试使用显式文件加载，不修改全局 `sys.path`。gate、frm、rounding 和组比较的测试使用合成记录，覆盖缺失、重复、乱序、截断、伪造控制流及身份不符等拒绝规则；它们不代表真实目标已通过。
 
+主机测试的 SEW 参数集中在 `host/host_params.py`：`SUPPORTED_SEWS` 声明支持的 binary32/binary64 两族，`ENABLED_SEWS` 是本轮实际传入的参数集，`CSV_FIXTURES` 给出每族一份冻结精度夹具。两族都已传入：CSV 与 gate 解析在 f32/f64 上各跑一份夹具；f64 的 MPFR 真值、frozen-header 生成、gate CLI、paired wire 以及 64 位 `pow`/`atan2` 解析用例直接运行；f32 单格链的 rounding 抽样继续用 f32 语料。真实 perf 冻结头（`sin.h` 等）仍由 `LIBMVEC_PERF_ORACLE_DIR` 显式提供，未设置时 `MpfrTest`/`CliTest` 跳过，而不是按 SEW 跳过。
+
 MPFR 测试需要主机标准 LP64 MPFR/GMP ABI，指针及 C long 均为 64 位；已验证环境为 x86-64 Linux、MPFR 4.2.1。其他 ABI 或任意替代库需要独立验证。完整测试还需显式设置 `LIBMVEC_PERF_ORACLE_DIR` 指向冻结的七函数 perf 头目录；未设置时相关 fixture 测试显示 skipped，不能声称完整 MPFR 测试通过。不存在从任务目录层级推导输入的位置规则。
 
 ## 七函数历史门禁

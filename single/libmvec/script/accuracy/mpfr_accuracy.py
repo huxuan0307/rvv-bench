@@ -53,13 +53,16 @@ FIELDS = ("function", "interface", "lmul", "sample_id", "frm", "x_bits", "z_bits
 # selection metadata; y_bits is the first atan2 operand, x_bits the second.
 CORPUS_FIELDS = ("function", "idx", "class", "y_bits", "x_bits")
 MODES = ("RNE", "RTZ", "RDN", "RUP", "RMM")
-# The registered binary32 families and all per-function lists come from the one
-# registry module instead of being copied into this analyzer.
+# The registered families and all per-function lists come from the one registry
+# module instead of being copied into this analyzer.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from function_registry import (  # noqa: E402
     ACCURACY_CELL_FUNCTIONS,
     ACCURACY_EXTRA_FUNCTIONS,
     ACCURACY_LEGACY_FUNCTIONS,
+    ACCURACY_PERF_HASH,
+    ACCURACY_UNIT,
+    BINARY_FUNCTIONS as REGISTRY_BINARY_FUNCTIONS,
     CELL_CORPUS as REGISTRY_CELL_CORPUS,
     CELL_CORPUS_ARRAYS as REGISTRY_CELL_CORPUS_ARRAYS,
     CELL_CORPUS_MANIFEST as REGISTRY_CELL_CORPUS_MANIFEST,
@@ -85,14 +88,15 @@ ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
 # truth symbol for that function.
 TRUTH_SYMBOL = dict(REGISTRY_CELL_TRUTH)
 # Two-real-operand functions: z_bits is the second operand (pow base/exp,
-# atan2 y/x).  The baseline cell has none.
-BINARY = ()
+# atan2 y/x).  The cell families are unary, so the registry's binary build
+# family narrowed to the accuracy corpus names is the authoritative set.
+BINARY = tuple(n for n in FUNCTIONS + EXTRA_FUNCTIONS if n in REGISTRY_BINARY_FUNCTIONS)
 # Frozen experiment identities, not inputs inferred from the current directory.
-# The cell path owns its corpus; no legacy UNIT is registered.
-UNIT = {
-}
-PERF_HASH = {
-}
+# The cell path owns its corpus through CELL_CORPUS; the legacy and extra
+# corpora are pinned here from the same registry that owns every other
+# per-function capability.
+UNIT = dict(ACCURACY_UNIT)
+PERF_HASH = dict(ACCURACY_PERF_HASH)
 NUMERICAL_CATEGORIES = ("normal_range", "subnormal_range", "below_minsubnormal", "cross_minsubnormal", "exact_zero")
 RNDD, RNDU, RNDN = 3, 2, 0  # MPFR's enum, NOT RISC-V frm encodings.
 

@@ -38,9 +38,12 @@ RUNTIME = HARNESS / 'runtime'
 # copied into this collector.
 sys.path.insert(0, str(HERE.parent))
 from function_registry import (  # noqa: E402
+    ACCURACY_ARRAYS,
     ACCURACY_CELL_FUNCTIONS,
     ACCURACY_EXTRA_FUNCTIONS,
+    ACCURACY_FIXTURES,
     ACCURACY_LEGACY_FUNCTIONS,
+    BINARY_FUNCTIONS as REGISTRY_BINARY_FUNCTIONS,
     CELL_CORPUS_SEMANTICS as REGISTRY_CELL_CORPUS_SEMANTICS,
     CELL_DIRECTED_FUNCTIONS as REGISTRY_CELL_DIRECTED_FUNCTIONS,
     CELL_FIXTURES as REGISTRY_CELL_FIXTURES,
@@ -117,10 +120,11 @@ def directed_contract_cases(lmul):
                [CELL_DIRECTED_NAMED[count - 1 - (i % count)][1] for i in range(n)]))
  return n, cases
 ALL_FUNCTIONS = FUNCTIONS + EXTRA_FUNCTIONS + CELL_FUNCTIONS
-BINARY_FUNCTIONS = ()
-# 冻结的 f32 单格语料身份 (header, count, limit, sha256) 来自注册表；limit 是
-# 语料自带的历史参考容差，MPFR RNE 真值门仍独立现算。
-FIXTURES = {name: tuple(spec) for name, spec in REGISTRY_CELL_FIXTURES.items()}
+BINARY_FUNCTIONS = tuple(n for n in ALL_FUNCTIONS if n in REGISTRY_BINARY_FUNCTIONS)
+# 冻结语料身份 (header, count, limit, sha256) 来自注册表；legacy/extra 的
+# 64 位语料与 f32 单格语料共用这一张表，limit 是语料自带的历史参考容差，
+# MPFR RNE 真值门仍独立现算。
+FIXTURES = {**ACCURACY_FIXTURES, **{name: tuple(spec) for name, spec in REGISTRY_CELL_FIXTURES.items()}}
 LENGTHS = (1,2,3,4,5,7,8,9,15,16,17,31,65,129,257)
 MAX_INSTR = 1_000_000_000
 NEMU_NUMBER = r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)'
@@ -166,11 +170,7 @@ def selected(text):
 def array_names(fn):
  if fn in CELL_CAPTURE_FUNCTIONS:
   spec=CELL_SPEC[fn]; return (spec['x'],None,spec['ref'])
- if fn in ('sin','cos'): return ('trig_unit_input',None,'trig_unit_'+fn)
- if fn=='pow': return ('powvec_unit_x','powvec_unit_z','powvec_unit_reference')
- if fn in EXTRA_FUNCTIONS:
-  return ('input_bits','second_bits' if fn=='atan2' else None,'reference_bits')
- return ('unit_input',None,'unit_reference')
+ return ACCURACY_ARRAYS[fn]
 
 
 def oracle(headers,fn):

@@ -68,6 +68,26 @@ def _validate_cell(cell, function):
     _require(isinstance(cell.get('truth'), str) and cell['truth'], where + '.truth')
 
 
+def _validate_accuracy(accuracy, function):
+    where = 'functions[' + function + '].accuracy'
+    has_corpus = accuracy['legacy'] or accuracy['extra']
+    _require(not (accuracy['cell'] and has_corpus),
+             where + ': cell and legacy/extra are mutually exclusive')
+    if not has_corpus:
+        _require('fixture' not in accuracy and 'arrays' not in accuracy,
+                 where + ': fixture/arrays require legacy or extra')
+        return
+    _validate_fixture(accuracy.get('fixture'), where + '.fixture')
+    arrays = accuracy.get('arrays')
+    _require(isinstance(arrays, dict), where + '.arrays must be an object')
+    for key in ('input', 'reference'):
+        _require(isinstance(arrays.get(key), str) and arrays[key], where + '.arrays.' + key)
+    _require(arrays.get('second') is None or (isinstance(arrays['second'], str) and arrays['second']),
+             where + '.arrays.second must be a file name or null')
+    if 'perf_sha256' in accuracy:
+        _require_sha(accuracy['perf_sha256'], where + '.perf_sha256')
+
+
 def _validate_gate(gate, function):
     where = 'functions[' + function + '].gate'
     _require(isinstance(gate, dict), where + ' must be an object')
@@ -107,6 +127,7 @@ def _validate(raw):
         _require_mapping(record.get('build'), _BUILD_KEYS, name + '.build')
         _require_mapping(record.get('latency'), _LATENCY_KEYS, name + '.latency')
         _require_mapping(record.get('accuracy'), _ACCURACY_KEYS, name + '.accuracy')
+        _validate_accuracy(record['accuracy'], name)
         if record['accuracy']['cell']:
             _validate_cell(record.get('cell'), name)
         if record.get('gate') is not None:
@@ -200,6 +221,29 @@ PAIRED_AUTO_FUNCTIONS = tuple(n for n in ORDER if _RECORDS[n]['latency']['auto']
 ACCURACY_LEGACY_FUNCTIONS = tuple(n for n in ORDER if _RECORDS[n]['accuracy']['legacy'])
 ACCURACY_EXTRA_FUNCTIONS = tuple(n for n in ORDER if _RECORDS[n]['accuracy']['extra'])
 ACCURACY_CELL_FUNCTIONS = tuple(n for n in ORDER if _RECORDS[n]['accuracy']['cell'])
+ACCURACY_CORPUS_FUNCTIONS = ACCURACY_LEGACY_FUNCTIONS + ACCURACY_EXTRA_FUNCTIONS
+ACCURACY_ARRAYS = MappingProxyType({
+    n: (_RECORDS[n]['accuracy']['arrays']['input'],
+        _RECORDS[n]['accuracy']['arrays']['second'],
+        _RECORDS[n]['accuracy']['arrays']['reference'])
+    for n in ACCURACY_CORPUS_FUNCTIONS})
+ACCURACY_FIXTURES = MappingProxyType({
+    n: (_RECORDS[n]['accuracy']['fixture']['header'],
+        _RECORDS[n]['accuracy']['fixture']['count'],
+        _RECORDS[n]['accuracy']['fixture']['limit'],
+        _RECORDS[n]['accuracy']['fixture']['sha256'])
+    for n in ACCURACY_CORPUS_FUNCTIONS})
+ACCURACY_UNIT = MappingProxyType({
+    n: (_RECORDS[n]['accuracy']['fixture']['header'],
+        _RECORDS[n]['accuracy']['fixture']['count'],
+        _RECORDS[n]['accuracy']['fixture']['sha256'],
+        _RECORDS[n]['accuracy']['arrays']['input'],
+        _RECORDS[n]['accuracy']['arrays']['second'],
+        _RECORDS[n]['accuracy']['arrays']['reference'])
+    for n in ACCURACY_CORPUS_FUNCTIONS})
+ACCURACY_PERF_HASH = MappingProxyType({
+    n: _RECORDS[n]['accuracy']['perf_sha256']
+    for n in ACCURACY_CORPUS_FUNCTIONS if 'perf_sha256' in _RECORDS[n]['accuracy']})
 
 CELL_LMULS = tuple(sorted({lmul for n in ACCURACY_CELL_FUNCTIONS for lmul in _RECORDS[n]['lmuls']}))
 CELL_COUNT_MACROS = MappingProxyType({n: _RECORDS[n]['cell']['count_macro'] for n in ACCURACY_CELL_FUNCTIONS})

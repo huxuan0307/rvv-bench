@@ -31,6 +31,8 @@ SUCCESS = dict(returncode=0, timed_out=False, launch_error=None, aborted=False,
                elapsed_seconds=1)
 
 
+# The legacy paired wire fixtures are binary64 (atan/sin/exp); the binary32
+# paired path is covered by test_paired_f32.py.
 class ProtocolTests(unittest.TestCase):
     def setUp(self):
         base = Path(os.environ.get('TEST_TMPDIR', tempfile.gettempdir())).resolve()
@@ -145,24 +147,27 @@ class ProtocolTests(unittest.TestCase):
 
     def test_sin_exp_shared_manifest_and_complete_wire(self):
         manifest = deepcopy(self.manifest)
-        manifest['functions'] = ['exp', 'sin']  # Guest registration order is independent of CLI order.
+        # Guest registration order follows the registry, not the CLI order or
+        # the order of the manifest's function list.
+        order = [fn for fn in builder.PAIRED_FUNCTIONS if fn in ('sin', 'exp')]
+        manifest['functions'] = ['exp', 'sin']
         manifest['cases'] = [dict(self.manifest['cases'][0], function=fn,
-                                 case=CASE.replace('atan', fn)) for fn in ('sin', 'exp')]
+                                 case=CASE.replace('atan', fn)) for fn in order]
         manifest['data']['headers'] = {
             fn + '.h': self.unary_header(fn, [0x3ff0000000000000, 0x4000000000000000],
                                         [0x3ff0000000000000, 0x3ff0000000000000])
-            for fn in ('sin', 'exp')}
+            for fn in order}
         plan = wire.load_plan(manifest)
-        self.assertEqual(tuple(case['function'] for case in plan.cases), ('sin', 'exp'))
-        rows = [self.log[0], self.log[1].replace('atan', 'sin'),
-                self.log[1].replace('atan', 'exp').replace('PAIR_CASE,0,', 'PAIR_CASE,1,')]
-        for i, fn in enumerate(('sin', 'exp')):
+        self.assertEqual(tuple(case['function'] for case in plan.cases), tuple(order))
+        rows = [self.log[0], self.log[1].replace('atan', order[0]),
+                self.log[1].replace('atan', order[1]).replace('PAIR_CASE,0,', 'PAIR_CASE,1,')]
+        for i, fn in enumerate(order):
             rows += [row.replace('atan', fn).replace('P,0,', f'P,{i},')
                      for row in self.log[2:-1]]
         rows += ['PAIR_END,status=ok,checks=144,failed=0,records=64\n']
         points, _, checks = wire.parse_wire(rows, plan)
         self.assertEqual((len(points), checks), (8, 144))
-        for i, old, new in [(1, 'sin', 'sinf'), (2, 'unmasked', 'masked'),
+        for i, old, new in [(1, order[0], order[0] + 'f'), (2, 'unmasked', 'masked'),
                             (3, 'a1191300c548b8fb', '0')]:
             with self.subTest(old=old), self.assertRaises(wire.ProtocolError):
                 wire.parse_wire(rows[:i] + [rows[i].replace(old, new)] + rows[i + 1:], plan)
@@ -202,8 +207,9 @@ class ProtocolTests(unittest.TestCase):
         args = SimpleNamespace(only_case=','.join(selected), modes='both', vlen=256, calib=False)
         cases, only_cases = builder.pair_cases(('sin', 'exp'), args)
         self.assertEqual(only_cases, ';'.join(selected))
+        order = [fn for fn in builder.PAIRED_FUNCTIONS if fn in ('sin', 'exp')]
         self.assertEqual([(case['function'], case['lanes']) for case in cases],
-                         [(fn, lanes) for fn in ('sin', 'exp') for lanes in (2, 4, 4, 8)])
+                         [(fn, lanes) for fn in order for lanes in (2, 4, 4, 8)])
         (self.root / 'riscv_vector.h').write_text('/* Host preprocessing only. */\n')
         mask = builder.pair_probe_mask(selected)
         self.assertEqual(mask, 0x33)

@@ -112,8 +112,10 @@ class MetricTests(unittest.TestCase):
   self.assertEqual([list(v) for v in r.subset(c,4)],
                    [[0,2,5,8],[32,34,37,40],[64,66,69,72]])
   self.assertIs(r.subset(c,11),c)
-  for n in (0,r.FIXTURES['log'][1]+1):
-   with self.assertRaises(ValueError):r.sample_count('log',n)
+  for fn in (CELL, 'log'):
+   with self.subTest(fn=fn):
+    for n in (0,r.FIXTURES[fn][1]+1):
+     with self.assertRaises(ValueError):r.sample_count(fn,n)
 
 
 def synthetic(fn=CELL,damage=None,samples=None):
