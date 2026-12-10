@@ -11,18 +11,16 @@ algo-migration/
 ├── header/<来源>.h                       # 许可短头、出处/算法说明、常量表 extern 声明
 ├── common/<来源>/<来源>-cosf-tables.c    # 四格共用的纯常量表；构建时编成 support 对象
 ├── cosf/<来源>-cosf_m{1,2,4,8}.c         # 每格一个自包含 TU，只 include ../header/<来源>.h
+├── logf/<来源>-logf_m{1,2,4,8}.c         # 同上，binary32 logf 的四格
 ├── COPYING.LIB                           # LGPL-2.1-or-later 正文
 ├── COPYING.BSL-1.0                       # SLEEF 来源的 BSL-1.0 正文
-├── LICENSES.md                           # 逐来源许可、出处与交付文件登记
-├── entries/<函数>/...                    # 旧布局（十函数 glibc 候选等），仍被构建器支持
-└── kernels/<函数>/...                    # 旧布局（十函数 glibc 候选等），仍被构建器支持
+└── LICENSES.md                           # 逐来源许可、出处与交付文件登记
 ```
 
 - `header/<来源>.h` 只放说明和常量表的 `extern` 声明，不放实现、不放逐格开关宏。
 - `common/<来源>/<来源>-cosf-tables.c` 是纯常量数据单元，符号统一加 `<来源>_cosf_` 前缀；四个格文件只引用、不各自复制，因此归档里只有一份表。
 - `cosf/<来源>-cosf_m{1,2,4,8}.c` 是四个彼此独立的翻译单元：每格只定义自己的 `_ZGV{L}Nxv_cosf`，不引用别的格，也不共享 `*_impl.h`。m4/m8 需要 f64 工作类型时，格内自行加宽或拆成两个半区，不降级成多次 m1/m2 调用。
-- `entries/cosf/glibc_m{1,2}.c` 这两个旧模板保留：它们是旧归档构建器（`script/build_oldarchive.py`）十函数 glibc 候选的一部分，cosf 九源正式交付不经过它们；新旧布局在同一目录并存，由构建参数选择。
-- `entries/<函数>/` + `kernels/<函数>/` 双层布局仍被统一构建器兜底支持（函数优先文件不存在时才走它），非 cosf 函数继续使用该布局；cosf 九源已全部迁到上述函数优先布局。
+- 旧的 `entries/<函数>/` + `kernels/<函数>/` 双层布局与对应构建器已删除（历史内容见 git 历史）：当前只有函数优先布局，构建器只接受 `<函数>/<来源>-<函数>_m<L>.c`，不存在按目录兜底的第二条路径。
 
 ## binary32 logf 候选布局
 
@@ -54,7 +52,7 @@ algo-migration/
 
 ## 九个来源的要点与差异
 
-与旧交付归档不同：九源统一改为每格自包含、常量表共享、无逐格开关；旧交付的 `entries/` + `kernels/` 双层与按格开关不再用于 cosf。下面只列各来源独有的关键点。
+九源统一为每格自包含、常量表共享、无逐格开关；按格开关与旧双层布局均已移除。下面只列各来源独有的关键点。
 
 - `glibc`：唯一从标量 `s_cosf.c` 加宽而来的来源。m4 保留 Horner 是实测选择（该格 Estrin 分组与热冷拆分都更慢），m8 没有 f64m16，所以拆两个 f32m4 半区各跑 f64m8 再写回；m1/m2 还额外导出 array 壳与定长入口，只被记录、不属于本目录的符号契约。
 - `x86_svml`：直接移植 SVML 汇编内核的 FMA 路径与定点 2/π 表，ifunc 的分派逻辑属于 x86 特有选择，不迁移；超界处理不调用标量 libm，而是每格内联自己的 Payne–Hanek。
@@ -85,7 +83,7 @@ python3 -B single/libmvec/script/migration/build_candidate_archive.py \
 - 工具要求：Python 3.10+；支持 RVV 1.0 和 `-mrvv-max-lmul` 的 RV64 GCC；同目录有 `ar`、`gcc-nm`、`readelf`。
 - 只编译，不运行目标、不启动模拟器、不安装或修改任何库；`--help` 不写文件；输出目录已存在或位于源码树内会被拒绝。
 - 构建期间会前后核对源码、快照、构建器和工具哈希；源文件、依赖或工具发生变化即失败，失败打印 `ARCHIVE_REJECTED` 并返回非零，不能把被拒的构建当成候选。
-- 旧布局兜底仍保留：函数优先文件不存在时，构建器查 `entries/<函数>/<来源>_m<格>.c` 与 `kernels/<函数>/`；`cosf` 九源与 `logf` 候选都走函数优先布局，其余旧候选继续使用兜底。
+- 入口布局只有函数优先一种：缺 `<函数>/<来源>-<函数>_m<格>.c` 时构建器直接拒绝并点名该文件，不再回退到旧 `entries/` + `kernels/` 目录。
 
 ## 符号与接口约定
 
@@ -96,16 +94,12 @@ python3 -B single/libmvec/script/migration/build_candidate_archive.py \
 - 四个格文件不互相引用；共享的只有 `common/<来源>/` 里的只读常量表。归档没有 `main()`，测试入口仍在三套测试框架中。
 - 归档成员顺序固定为 support 对象在前、格对象在后，构建器会读回 `ar t` 核对；成员顺序本身也是构建契约的一部分。
 
-## 旧布局来源（保持原状）
+## 已删除的旧布局
 
-本轮函数优先交付覆盖 `cosf`（九源）与 `logf`（veclibm）；其余候选继续使用旧布局和旧接口，不在本轮改写：
-
-- `glibc` 旧候选：double `sin`/`cos`/`log`/`exp`/`pow` 与 binary32 `sinf`/`cosf`/`logf`/`expf`/`powf`（十函数；其中旧 `cosf` 模板只作为 `build_oldarchive.py` 的兼容编译单元保留，cosf 正式候选见九源函数优先布局）。它们仍是 m1/m2、定长/Nx 的**无掩码** `_ZGV` 定义，另有旧 array 入口（如 `expvec_m1`），没有掩码入口和私有 `_len` 入口。
-- 其中 `sin`/`cos`/`sinf`（以及旧布局的 `cosf` 模板）的算法仍由共享的 `kernels/common/trigvec_impl.h`、`trigfvec_impl.h` 参数化，因此没有各自的 `kernels/<函数>/glibc.c`，入口直接包含共享核；cosf 九源函数优先交付不依赖这两个头，也不依赖 `kernels/common/sincosfvec_data.c`。
-- `kernels/common/` 仍为旧入口提供 `newlib.h`、`scalar_tables.h`、`trigvec_data.c/.h`、`trigvec_impl.h`、`trigfvec_impl.h`、`sincosfvec_data.c`、`expfvec_data.c`、`f32_m8_shell.inc.h`、`unary_entries.inc.h`；这些共享文件不进入 cosf 九源的编译路径。
-- `kernels/<函数>/glibc_lmul48.c` 仍是若干非 cosf 函数的 m4/m8 实验材料，默认不参与构建；本次迁移没有改变这一口径。
-- `arm` 四函数 `atan`/`atan2`/`acos`/`log10`：每个函数有 m1/m2、定长/Nx、有掩码/无掩码共八个 `_ZGV` 定义；`atan2` 参数顺序是 `y,x`，带掩码入口在整数域清理 inactive 输入，适配器进入 RNE 后恢复调用者的 `frm`；`atan2` 的有效零对仍可能在通用路径执行 `0/0` 并置 INVALID，尽管返回位随后被修正。
-- 这些旧布局候选仍由旧入口构建器产出（`script/build_oldarchive.py` 以及 `script/migration/` 下的 ARM 四函数构建器），与 cosf 的 `build_candidate_archive.py` 是两条独立路径；`kernels/common/` 只为旧入口保留，cosf 九源归档不编入它。
+旧 `entries/` + `kernels/` 双层布局（十函数 glibc 候选、ARM 四函数实验候选及其共享内核/常量表）连同
+`script/build_oldarchive.py`、`script/migration/build_archive.py` 与对应主机测试已在本轮删除。删除原因：
+这些候选不经过函数优先交付、没有独立验收数据，且与当前 binary32 交付并行维护只会让布局契约和文档继续分叉。
+需要复现历史候选时，从删除前的提交取源码；当前工具只构建函数优先布局，不为旧布局保留兼容分支。
 
 ## 验证与边界
 

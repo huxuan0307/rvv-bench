@@ -18,17 +18,6 @@ cosf 迁移涉及九个上游来源，各自按上游许可分发，与 COPYING.
 | core-math | MIT | 下文全文 |
 | rlibm | MIT | 下文全文 |
 
-非 cosf 来源（double log/exp/pow、binary32 logf/expf、double sin/cos）的许可与出处见下一节。
-
-## 非 cosf 来源（基线）
-
-- double log：GNU libc dbl-64 e_log.c、e_log_data.c，Copyright (C) 2018–2026 Free Software Foundation, Inc.；冻结来源为2251任务batch05。
-- double exp、pow：GNU libc dbl-64 e_exp.c、e_exp_data.c、e_pow.c、e_pow_log_data.c，Copyright (C) 2018–2026 Free Software Foundation, Inc.；冻结来源分别为batch03、batch04。
-- binary32 logf、expf：GNU libc flt-32 e_logf.c、e_logf_data.c、e_expf.c、e_exp2f_data.c，Copyright (C) 2017–2026 Free Software Foundation, Inc.；冻结来源为batch03。
-- double sin、cos：GNU libc IBM Accurate Mathematical Library s_sin.c、usncs.h、sincostab.c，Copyright (C) 2001–2026 Free Software Foundation, Inc.；冻结来源为batch04。
-
-本轮改编把原array内部每chunk算法提取为共享内联寄存器核，新增unmasked Nx向量PCS入口；表数据、分类、FMA、范围约简与数学表达式保留。cold分支返回局部结果，数组壳stripmine，Nx壳设VLMAX。当前归档边界与复现方法见 [README.md](<README.md>)；历史来源身份文件不在此源码树中，不作为隐式依赖。构建时对本次源码、许可证及工具重新记录 SHA。
-
 ## cosf 各来源许可与来源说明
 
 ## cosf 代码卫生清理（glibc 来源，2026-11-27）
@@ -44,7 +33,7 @@ cosf 迁移涉及九个上游来源，各自按上游许可分发，与 COPYING.
 | [cosf/glibc-cosf_m8.c](<cosf/glibc-cosf_m8.c>) | LGPL-2.1-or-later | 同上（RVV LMUL8 格：`_ZGV8Nxv_cosf`，由两个 f32 LMUL4 半组拼装） |
 | [common/glibc/glibc-cosf-tables.c](<common/glibc/glibc-cosf-tables.c>) | LGPL-2.1-or-later | GNU libc `sysdeps/ieee754/flt-32/s_sincosf_data.c` 的 `__sincosf_table[0]`（`sincosf_poly.h` 的 `sincos_t`），只保留 cosf 实际读取的 `hpi_inv`、`hpi`、`c0`–`c4`、`s1`–`s3` |
 
-版权人：Free Software Foundation, Inc.，与上游 flt-32 源文件一致（`Copyright (C) 2018-2026 Free Software Foundation, Inc.`）。四个格文件与 header 的相对路径深度是 `../`，`common/glibc/` 是 `../../`。`kernels/common/sincosfvec_data.c` 仍保留给其它函数使用，cosf 已不再依赖它（归档里不再有该 support 对象）。
+版权人：Free Software Foundation, Inc.，与上游 flt-32 源文件一致（`Copyright (C) 2018-2026 Free Software Foundation, Inc.`）。四个格文件与 header 的相对路径深度是 `../`，`common/glibc/` 是 `../../`。旧 `entries/` + `kernels/` 布局与 `kernels/common/sincosfvec_data.c` 已删除；cosf 归档只依赖 `common/glibc/glibc-cosf-tables.c`。
 
 ## x86_svml cosf 交付文件清单（2026-11-27 cosf 代码卫生清理轮）
 

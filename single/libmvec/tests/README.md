@@ -30,7 +30,7 @@ mkdir -p "$RUN/tmp"
 
 `TEST_TMPDIR` 是部分主机测试创建临时用例目录的显式根目录，必须存在且位于本轮日期运行目录；它与 TMPDIR/TMP/TEMP 一并设置。命令仅展示用法，测试结束应核对真实退出码、失败和 skipped 项，并保留两个输出流。
 
-主机测试使用显式文件加载，不修改全局 `sys.path`。gate、frm、rounding 和组比较的测试使用合成记录，覆盖缺失、重复、乱序、截断、伪造控制流及身份不符等拒绝规则；它们不代表真实目标已通过。旧库构建规则测试在 `host/test_oldarchive_build.py`。
+主机测试使用显式文件加载，不修改全局 `sys.path`。gate、frm、rounding 和组比较的测试使用合成记录，覆盖缺失、重复、乱序、截断、伪造控制流及身份不符等拒绝规则；它们不代表真实目标已通过。
 
 MPFR 测试需要主机标准 LP64 MPFR/GMP ABI，指针及 C long 均为 64 位；已验证环境为 x86-64 Linux、MPFR 4.2.1。其他 ABI 或任意替代库需要独立验证。完整测试还需显式设置 `LIBMVEC_PERF_ORACLE_DIR` 指向冻结的七函数 perf 头目录；未设置时相关 fixture 测试显示 skipped，不能声称完整 MPFR 测试通过。不存在从任务目录层级推导输入的位置规则。
 

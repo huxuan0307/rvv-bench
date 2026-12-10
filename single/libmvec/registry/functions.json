@@ -35,15 +35,6 @@
     "paired": "cosf",
     "paired_peer": "logf"
   },
-  "legacy_archive_unit_paths": {
-    "expvec_data": "kernels/exp/expvec_data.c",
-    "logvec_data": "kernels/log/logvec_data.c",
-    "logfvec_data": "kernels/logf/logfvec_data.c",
-    "powfvec_data": "kernels/powf/powfvec_data.c",
-    "trigvec_data": "kernels/common/trigvec_data.c",
-    "sincosfvec_data": "kernels/common/sincosfvec_data.c",
-    "expfvec_data": "kernels/common/expfvec_data.c"
-  },
   "functions": [
     {
       "name": "log",
@@ -92,14 +83,6 @@
         "oracle_ref": "unit_reference",
         "physical_unit": "logvec_safe_unit.c",
         "semantic_pairs": 24
-      },
-      "legacy_archive": {
-        "units": [
-          "log_m1",
-          "log_m2",
-          "logvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -149,14 +132,6 @@
         "oracle_ref": "unit_reference",
         "physical_unit": "batch01_unit.c",
         "semantic_pairs": 23
-      },
-      "legacy_archive": {
-        "units": [
-          "exp_m1",
-          "exp_m2",
-          "expvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -206,14 +181,6 @@
         "oracle_ref": "trig_unit_{function}",
         "physical_unit": "trigvec_unit.c",
         "semantic_pairs": 28
-      },
-      "legacy_archive": {
-        "units": [
-          "sin_m1",
-          "sin_m2",
-          "trigvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -263,14 +230,6 @@
         "oracle_ref": "trig_unit_{function}",
         "physical_unit": "trigvec_unit.c",
         "semantic_pairs": 28
-      },
-      "legacy_archive": {
-        "units": [
-          "cos_m1",
-          "cos_m2",
-          "trigvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -320,13 +279,6 @@
         "oracle_ref": "powvec_unit_reference",
         "physical_unit": "powvec_target_unit.c",
         "semantic_pairs": 30
-      },
-      "legacy_archive": {
-        "units": [
-          "pow_m1",
-          "pow_m2"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -395,14 +347,6 @@
         "oracle_ref": "unit_reference",
         "physical_unit": "batch01_unit.c",
         "semantic_pairs": 25
-      },
-      "legacy_archive": {
-        "units": [
-          "logf_m1",
-          "logf_m2",
-          "logfvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -471,13 +415,6 @@
         "oracle_ref": "unit_reference",
         "physical_unit": "batch01_unit.c",
         "semantic_pairs": 25
-      },
-      "legacy_archive": {
-        "units": [
-          "expf_m1",
-          "expf_m2"
-        ],
-        "exp_hot": true
       }
     },
     {
@@ -505,14 +442,6 @@
         "cell": false,
         "legacy": false,
         "extra": false
-      },
-      "legacy_archive": {
-        "units": [
-          "sinf_m1",
-          "sinf_m2",
-          "sincosfvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -557,14 +486,6 @@
         "state_model": "cos",
         "semantic_model": "default",
         "truth": "cos"
-      },
-      "legacy_archive": {
-        "units": [
-          "cosf_m1",
-          "cosf_m2",
-          "sincosfvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {
@@ -592,15 +513,6 @@
         "cell": false,
         "legacy": false,
         "extra": false
-      },
-      "legacy_archive": {
-        "units": [
-          "powf_m1",
-          "powf_m2",
-          "powfvec_data",
-          "expfvec_data"
-        ],
-        "exp_hot": false
       }
     },
     {

@@ -1,7 +1,7 @@
 """Single source of truth for benchmark function registration.
 
 Per-function capabilities (build families, latency protocol flags, accuracy
-corpora and gates, legacy archive units) live in registry/functions.json.
+corpora and gates) live in registry/functions.json.
 Scripts and host tests select by role or capability instead of carrying their
 own copies of a function name, so adding a migrated function means editing the
 JSON once.
@@ -111,14 +111,6 @@ def _validate(raw):
             _validate_cell(record.get('cell'), name)
         if record.get('gate') is not None:
             _validate_gate(record['gate'], name)
-        archive = record.get('legacy_archive')
-        if archive is not None:
-            _require(isinstance(archive, dict), name + '.legacy_archive must be an object')
-            units = archive.get('units')
-            _require(isinstance(units, list) and units and all(isinstance(u, str) and u for u in units),
-                     name + '.legacy_archive.units must be non-empty strings')
-            _require(len(units) == len(set(units)), name + '.legacy_archive.units must be unique')
-            _require(isinstance(archive.get('exp_hot'), bool), name + '.legacy_archive.exp_hot')
         records[name] = record
     _require(len(order) == len(set(order)) and set(order) == set(records),
              'order must list every function exactly once')
@@ -135,21 +127,6 @@ def _validate(raw):
         if gate is not None:
             _require(records[name]['build']['binary'] == gate['binary'],
                      name + ': build.binary and gate.binary must agree')
-    paths = raw.get('legacy_archive_unit_paths')
-    _require(isinstance(paths, dict), 'legacy_archive_unit_paths must be an object')
-    known = set()
-    for name, units in ((n, r['legacy_archive']['units']) for n, r in records.items() if r.get('legacy_archive')):
-        for unit in units:
-            if unit.endswith(('_m1', '_m2')):
-                expected = name + unit[unit.rfind('_m'):]
-                _require(unit == expected, name + ': entry unit ' + unit + ' must be named after the function')
-                continue
-            known.add(unit)
-            _require(unit in paths, 'missing legacy_archive_unit_paths entry for ' + unit)
-            path = paths[unit]
-            _require(isinstance(path, str) and path and not path.startswith('/') and '..' not in path.split('/'),
-                     'legacy_archive_unit_paths.' + unit + ' must be a repository-relative path')
-    _require(set(paths) == known, 'legacy_archive_unit_paths has unused entries: ' + ','.join(sorted(set(paths) - known)))
     roles = raw.get('roles')
     _require(isinstance(roles, dict), 'roles must be an object')
     required_roles = ('cell_baseline', 'cell_directed', 'cell_peer', 'candidate', 'candidate_alt', 'paired', 'paired_peer')
@@ -160,10 +137,10 @@ def _validate(raw):
     for key in ('paired', 'paired_peer'):
         _require(records[roles[key]]['latency']['paired'], 'roles.' + key + ' must be a paired function')
     _require(roles['cell_baseline'] != roles['cell_directed'], 'cell roles must be distinct')
-    return records, order, gate_order, roles, paths
+    return records, order, gate_order, roles
 
 
-_RECORDS, _ORDER, _GATE_ORDER, _ROLES, _PATHS = _validate(json.loads(DATA_PATH.read_text(encoding='utf-8')))
+_RECORDS, _ORDER, _GATE_ORDER, _ROLES = _validate(json.loads(DATA_PATH.read_text(encoding='utf-8')))
 
 CAPABILITIES = MappingProxyType(_RECORDS)
 ROLES = MappingProxyType(dict(_ROLES))
@@ -259,9 +236,3 @@ GATE_FIXTURES = MappingProxyType({
         _RECORDS[n]['gate']['fixture']['limit'], _RECORDS[n]['gate']['fixture']['sha256'])
     for n in GATE_FUNCTIONS})
 GATE = MappingProxyType({n: _RECORDS[n]['gate'] for n in GATE_FUNCTIONS})
-
-OLD_ARCHIVE_UNITS = MappingProxyType({n: tuple(_RECORDS[n]['legacy_archive']['units'])
-                                      for n in ORDER if 'legacy_archive' in _RECORDS[n]})
-OLD_ARCHIVE_UNIT_PATHS = MappingProxyType(dict(_PATHS))
-OLD_ARCHIVE_EXP_HOT = frozenset(n for n, units in OLD_ARCHIVE_UNITS.items()
-                                if _RECORDS[n]['legacy_archive']['exp_hot'])

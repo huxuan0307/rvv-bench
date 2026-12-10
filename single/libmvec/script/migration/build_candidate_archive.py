@@ -11,8 +11,7 @@ writes a self-describing ``manifest.json`` next to ``libmvec-<variant>.a``.
 Layout contract (all paths relative to ``--source``):
 
   <fn>/<variant>-<fn>_m<L>.c       one self-contained translation unit per
-                                   requested cell (function-first layout);
-                                   preferred when present
+                                   requested cell (function-first layout)
   header/<variant>.h               optional per-source header: licence,
                                    provenance and the shared constant tables'
                                    extern declarations; included by the cells
@@ -21,20 +20,13 @@ Layout contract (all paths relative to ``--source``):
                                    file is snapshotted and compiled once as a
                                    support object, then archived before the
                                    entry objects
-  entries/<fn>/<variant>_m<L>.c    kernel-first layout, required when the
-                                   function-first file is absent
-  kernels/<fn>/<variant>_m<L>.c    optional per-cell core (preferred if present)
-  kernels/<fn>/<variant>.c         optional shared core
-  kernels/common/**                always snapshotted: entries include their
-                                   headers by relative path
-                                   (``../../kernels/common/...``)
 
-Support objects: a candidate that references a constant table defined in
-another translation unit passes it with `--support kernels/common/x.c`
-(repeatable), and any `<source>/common/<variant>/*.c` file is picked up
-automatically (per-source shared pure-data units).  Support objects are
-compiled with the same flags (``-mrvv-max-lmul=m1``) and archived before the
-entry objects; both are recorded in the manifest.
+Support objects: any `<source>/common/<variant>/*.c` file is picked up
+automatically (per-source shared pure-data units); a candidate that references
+a table defined elsewhere can also pass it with `--support <relative path>`
+(repeatable).  Support objects are compiled with the same flags
+(``-mrvv-max-lmul=m1``) and archived before the entry objects; both are
+recorded in the manifest.
 
 Symbol contract (VLA nomask cells): the archive must define exactly the
 ``_ZGV{L}Nxv_<fn>`` entries of the *requested* LMULs, each as a defined
@@ -46,7 +38,7 @@ and only recorded.
 Usage:
   build_candidate_archive.py --gcc <prefix>/bin/riscv64-unknown-linux-gnu-gcc \\
       --source <algo-migration dir> --variant glibc --functions <fn>[,<fn>...] \\
-      --lmuls 1,2,4,8 [--support kernels/common/<core>.c] \\
+      --lmuls 1,2,4,8 [--support <relative path>] \\
       [--define SIXMATH_COLD_DISPATCH=1] --output <brand-new dir>
 """
 
@@ -55,6 +47,7 @@ from collections import Counter
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -70,8 +63,6 @@ FLAGS = ('-O2', '-march=rva23u64', '-mabi=lp64d', '-mcmodel=medany',
          '-mrvv-vector-bits=scalable',
          '-frounding-math', '-ftrapping-math', '-fno-math-errno', '-fno-common',
          '-Wall')
-# 只快照这些子树：入口、核心、以及入口按相对路径引用的公共头/常量表。
-SNAPSHOT_DIRS = ('entries', 'kernels')
 
 
 def lmuls_arg(text):
@@ -98,22 +89,34 @@ def cell_symbols(function, lmuls):
 
 
 def entry_plan(source, variant, function, lmuls):
-    """{'cells': [(lmul, entry_rel, core_rel|None)], 'support': [...]}"""
+    """Return [(lmul, entry_rel)] for the one self-contained cell file per LMUL."""
     cells = []
     for lmul in lmuls:
-        self_contained = f'{function}/{variant}-{function}_m{lmul}.c'
-        if (source / self_contained).is_file():
-            cells.append((lmul, self_contained, None))
-            continue
-        entry = f'entries/{function}/{variant}_m{lmul}.c'
+        entry = f'{function}/{variant}-{function}_m{lmul}.c'
         if not (source / entry).is_file():
-            raise ValueError(f'缺少入口翻译单元：{self_contained} 或 {entry}')
-        per_cell = f'kernels/{function}/{variant}_m{lmul}.c'
-        shared = f'kernels/{function}/{variant}.c'
-        core = per_cell if (source / per_cell).is_file() else (
-            shared if (source / shared).is_file() else None)
-        cells.append((lmul, entry, core))
+            raise ValueError(f'缺少入口翻译单元：{entry}')
+        cells.append((lmul, entry))
     return cells
+
+
+def dependency_paths(text, cwd):
+    """解析 GCC -M 输出中的 make 转义及续行；返回绝对规范文件路径。"""
+    target, sep, dependencies = text.partition(':')
+    if not sep or not target.strip():
+        raise ValueError('无效 GCC 依赖输出')
+    words = shlex.split(dependencies.replace('\\\n', ' '))
+    if not words:
+        raise ValueError('空 GCC 依赖输出')
+    paths = []
+    for word in words:
+        path = Path(word.replace('$$', '$'))
+        if not path.is_absolute():
+            path = cwd / path
+        path = path.resolve(strict=True)
+        if not path.is_file():
+            raise ValueError('编译依赖不是普通文件: ' + str(path))
+        paths.append(path)
+    return sorted(set(paths), key=str)
 
 
 def verify_exports(nm_text, readelf_text, function, lmuls):
@@ -184,7 +187,7 @@ def build(args):
         if rel not in support_files:
             support_files.append(rel)
 
-    snapshot_dirs = list(SNAPSHOT_DIRS)
+    snapshot_dirs = []
     for extra in ('header', 'common', *functions):
         if (source_dir / extra).is_dir() and extra not in snapshot_dirs:
             snapshot_dirs.append(extra)
@@ -193,6 +196,9 @@ def build(args):
         for path in sorted((source_dir / directory).rglob('*')):
             if path.is_file():
                 snapshot_files[path.relative_to(source_dir).as_posix()] = path
+    for support in support_files:
+        if support not in snapshot_files:
+            snapshot_files[support] = source_dir / support
     if not snapshot_files:
         raise ValueError(f'--source 下没有 {"/".join(snapshot_dirs)} 内容')
     for name in ('README.md', 'COPYING.LIB'):
@@ -239,14 +245,13 @@ def build(args):
             raise ValueError(f'无法定位 GCC 子程序：{text}')
         tool_ids[name] = identity(path)
 
-    def compile_one(label, rel, flags, expect=()):
+    def compile_one(label, rel, flags):
         obj = out / (label + '.o')
-        required = {snap / rel, *(snap / item for item in expect)}
+        required = {snap / rel}
 
         def deps(suffix):
             text = run(label + '-' + suffix, cc, *flags, '-M', '-MT', obj.name,
                        snap / rel)
-            from build_oldarchive import dependency_paths
             paths = dependency_paths(text, out)
             # 工具链 sysroot 头在快照之外是正常的；但编译绝不能读回未快照的源码树。
             if not required <= set(paths) or any(
@@ -262,17 +267,13 @@ def build(args):
 
     objects = []
     dependencies = {}
-    core_choice = {}
     for function in functions:
-        for lmul, entry_rel, core_rel in cells[function]:
+        for lmul, entry_rel in cells[function]:
             label = f'{function}_m{lmul}'
             flags = list(FLAGS) + [f'-mrvv-max-lmul=m{lmul}'] + defines
-            obj, before = compile_one(
-                label, entry_rel, flags,
-                expect=[item for item in (core_rel,) if item])
+            obj, before = compile_one(label, entry_rel, flags)
             objects.append(obj)
             dependencies[obj.name] = before
-            core_choice[label] = core_rel
     support_objects = []
     for support in support_files:
         rel = Path(support).as_posix()
@@ -306,7 +307,6 @@ def build(args):
         'functions': functions, 'lmuls': list(args.lmuls), 'cells': args.cells,
         'lto': False, 'flags': list(FLAGS), 'defines': dict(args.define),
         'support': list(support_files),
-        'core_units': core_choice,
         'archive': info, 'members': [p.name for p in members],
         'objects': {p.name: sha256(p) for p in members},
         'support_objects': [p.name for p in support_objects],

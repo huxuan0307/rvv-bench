@@ -18,7 +18,7 @@ script/function_registry.py  加载、导入期校验、派生常量
 | `script/latency/build_latency.py`、`iterate_paired.py` | 配对协议族与 binary32 族 |
 | `script/accuracy/gate.py`、`mpfr_accuracy.py`、`rounding_accuracy.py` | 精度语料、门禁夹具、语义/状态模型、真值函数 |
 | `script/accuracy/frm_observe.py`、`rounding_group_compare.py` | SEW 宽度 |
-| `script/build_oldarchive.py`、`script/migration/build_candidate_archive.py` | 旧归档内核单元与依赖路径 |
+| `script/migration/build_candidate_archive.py` | 候选归档的函数优先布局、依赖快照与符号门禁 |
 | `tests/host/` 全部相关用例 | 角色（`registry.role(...)`）派生被测算子与期望符号 |
 
 ## 顶层字段
@@ -29,7 +29,6 @@ script/function_registry.py  加载、导入期校验、派生常量
 | `order` | 函数的权威顺序（构建/性能遍历顺序），必须覆盖且只覆盖 `functions[]` 中的名字 |
 | `gate_order` | 精度门禁的执行顺序，必须是 `order` 的子集；列出的函数必须有 `gate` 记录，有 `gate` 记录的函数必须列出 |
 | `roles` | 固定角色到函数名的映射，见下表 |
-| `legacy_archive_unit_paths` | 旧归档内核单元名到仓库相对路径；只允许 `legacy_archive.units` 里出现的非入口单元，不能有多余键 |
 | `functions` | 函数记录数组，`name` 唯一 |
 
 ## 函数记录
@@ -52,7 +51,6 @@ script/function_registry.py  加载、导入期校验、派生常量
 | `accuracy.extra` | 是否列入附加精度链（当前为空） |
 | `cell` | 单格语料记录：`fixture{header,count,limit,sha256}`、`count_macro`、`x_array`、`ref_array`、`manifest`、`semantics`、`hard_gate`、`state_model`（`cos`/`exp`/`log`）、`semantic_model`（`default`/`exp`）、`truth`（真值函数名） |
 | `gate` | 门禁夹具记录：`fixture{header,count,limit,sha256}`、`count_macro`、`limit_macro`、`kind`（1–6）、`single`、`binary`、`semantic_unit`、`semantic_section`、`semantic_pairs`（冻结语义样本条数）、`group`、`array_case`、`nx_case`、`log_input`、`cos_case`、`oracle_x`、`oracle_ref`、`physical_unit` |
-| `legacy_archive` | 迁移前归档记录：`units`（内核单元名，入口单元须形如 `<fn>_m<L>`）、`exp_hot`（该函数的单元是否叠加 exp 热路径宏） |
 
 ## 角色
 
@@ -78,8 +76,6 @@ script/function_registry.py  加载、导入期校验、派生常量
 - `sew ∈ {32,64}`，`lmuls` 严格递增；
 - fixture 的 `sha256` 为 64 位小写十六进制；
 - `build.binary == gate.binary`；`accuracy.cell` 为真时必须有合法的 `cell`；
-- `legacy_archive.units` 非空且唯一，入口单元名必须由函数名派生，其余单元必须在
-  `legacy_archive_unit_paths` 中有仓库相对路径，且路径表不能有多余键；
 - 角色必须指向已注册函数并满足能力要求。
 
 ## 新增一个函数

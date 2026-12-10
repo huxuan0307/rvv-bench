@@ -100,8 +100,7 @@ class LayoutTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / 'algo-migration'
-        (self.root / 'entries' / CANDIDATE).mkdir(parents=True)
-        (self.root / 'kernels' / 'common').mkdir(parents=True)
+        (self.root / CANDIDATE).mkdir(parents=True)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -109,42 +108,18 @@ class LayoutTests(unittest.TestCase):
     def test_missing_entry_names_the_file(self):
         with self.assertRaises(ValueError) as caught:
             builder.entry_plan(self.root, 'glibc', CANDIDATE, (1, 2))
-        self.assertIn(f'entries/{CANDIDATE}/glibc_m1.c', str(caught.exception))
+        self.assertIn(f'{CANDIDATE}/glibc-{CANDIDATE}_m1.c', str(caught.exception))
 
-    def test_per_cell_core_preferred_over_shared(self):
-        for lmul in (1, 2):
-            (self.root / 'entries' / CANDIDATE / f'glibc_m{lmul}.c').write_text('int x;\n')
-        (self.root / 'kernels' / CANDIDATE).mkdir()
-        (self.root / 'kernels' / CANDIDATE / 'glibc.c').write_text('int y;\n')
-        plan = builder.entry_plan(self.root, 'glibc', CANDIDATE, (1, 2))
-        self.assertEqual([core for _m, _e, core in plan],
-                         [f'kernels/{CANDIDATE}/glibc.c'] * 2)
-        (self.root / 'kernels' / CANDIDATE / 'glibc_m2.c').write_text('int z;\n')
-        plan = builder.entry_plan(self.root, 'glibc', CANDIDATE, (1, 2))
-        self.assertEqual([core for _m, _e, core in plan],
-                         [f'kernels/{CANDIDATE}/glibc.c',
-                          f'kernels/{CANDIDATE}/glibc_m2.c'])
-
-    def test_function_first_layout_preferred(self):
-        """``<fn>/<variant>-<fn>_m<L>.c`` 优先于 kernel-first 入口，且无 core。"""
-        (self.root / CANDIDATE).mkdir()
+    def test_entry_plan_is_function_first(self):
+        """``<fn>/<variant>-<fn>_m<L>.c`` 是唯一入口布局，不依赖旧兜底目录。"""
         for lmul in (1, 2):
             (self.root / CANDIDATE / f'glibc-{CANDIDATE}_m{lmul}.c').write_text('int x;\n')
         plan = builder.entry_plan(self.root, 'glibc', CANDIDATE, (1, 2))
-        self.assertEqual([entry for _m, entry, _c in plan],
-                         [f'{CANDIDATE}/glibc-{CANDIDATE}_m1.c',
-                          f'{CANDIDATE}/glibc-{CANDIDATE}_m2.c'])
-        self.assertEqual([core for _m, _e, core in plan], [None, None])
-
-    def test_missing_entry_names_both_layouts(self):
-        with self.assertRaises(ValueError) as caught:
-            builder.entry_plan(self.root, 'glibc', CANDIDATE, (1,))
-        self.assertIn(f'{CANDIDATE}/glibc-{CANDIDATE}_m1.c', str(caught.exception))
-        self.assertIn(f'entries/{CANDIDATE}/glibc_m1.c', str(caught.exception))
+        self.assertEqual(plan, [(1, f'{CANDIDATE}/glibc-{CANDIDATE}_m1.c'),
+                                (2, f'{CANDIDATE}/glibc-{CANDIDATE}_m2.c')])
 
     def test_output_must_be_new_and_outside_source(self):
-        for lmul in (1,):
-            (self.root / 'entries' / CANDIDATE / f'glibc_m{lmul}.c').write_text('int x;\n')
+        (self.root / CANDIDATE / f'glibc-{CANDIDATE}_m1.c').write_text('int x;\n')
         existing = Path(self.tmp.name) / 'out'
         existing.mkdir()
         with self.assertRaises(ValueError):
@@ -167,10 +142,10 @@ class SymbolTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / 'algo-migration'
-        (self.root / 'entries' / CANDIDATE).mkdir(parents=True)
-        (self.root / 'kernels' / 'common').mkdir(parents=True)
+        (self.root / CANDIDATE).mkdir(parents=True)
         # 一个合法入口：只导出请求格的 Nx 符号，并额外导出一个 fixed 入口。
-        (self.root / 'entries' / CANDIDATE / 'stub_m1.c').write_text(ENTRY, encoding='utf-8')
+        (self.root / CANDIDATE / f'stub-{CANDIDATE}_m1.c').write_text(ENTRY,
+                                                                      encoding='utf-8')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -179,7 +154,8 @@ class SymbolTests(unittest.TestCase):
         """请求 m2 但归档里没有该格 Nx 入口：错误必须点名该符号。"""
         source = Path(self.tmp.name) / 'copy'
         shutil.copytree(self.root, source)
-        (source / 'entries' / CANDIDATE / 'stub_m2.c').write_text(ENTRY_M2_FIXED, encoding='utf-8')
+        (source / CANDIDATE / f'stub-{CANDIDATE}_m2.c').write_text(ENTRY_M2_FIXED,
+                                                                       encoding='utf-8')
         out = Path(self.tmp.name) / 'out-m2'
         with self.assertRaises(ValueError) as caught:
             builder.build(_args(source, out, lmuls=(1, 2), variant='stub'))
@@ -189,8 +165,8 @@ class SymbolTests(unittest.TestCase):
         """请求 m1 的归档里出现未请求格的 Nx 入口：拒收，防止错格被测。"""
         source = Path(self.tmp.name) / 'copy2'
         shutil.copytree(self.root, source)
-        (source / 'entries' / CANDIDATE / 'stub_m1.c').write_text(ENTRY + ENTRY_M2,
-                                                                 encoding='utf-8')
+        (source / CANDIDATE / f'stub-{CANDIDATE}_m1.c').write_text(ENTRY + ENTRY_M2,
+                                                                       encoding='utf-8')
         out = Path(self.tmp.name) / 'out-stray'
         with self.assertRaises(ValueError) as caught:
             builder.build(_args(source, out, lmuls=(1,), variant='stub'))
@@ -207,9 +183,11 @@ class SymbolTests(unittest.TestCase):
     def test_requested_alt_cells_are_checked_by_symbol(self):
         """另一 f32 家族走同一条按格符号校验：请求格必须存在，且必须带向量调用约定。"""
         root = Path(self.tmp.name) / f'{CANDIDATE_ALT}-algo'
-        (root / 'entries' / CANDIDATE_ALT).mkdir(parents=True)
-        (root / 'entries' / CANDIDATE_ALT / 'stub_m1.c').write_text(ENTRY_ALT, encoding='utf-8')
-        (root / 'entries' / CANDIDATE_ALT / 'stub_m2.c').write_text(ENTRY_ALT_M2, encoding='utf-8')
+        (root / CANDIDATE_ALT).mkdir(parents=True)
+        (root / CANDIDATE_ALT / f'stub-{CANDIDATE_ALT}_m1.c').write_text(ENTRY_ALT,
+                                                                          encoding='utf-8')
+        (root / CANDIDATE_ALT / f'stub-{CANDIDATE_ALT}_m2.c').write_text(ENTRY_ALT_M2,
+                                                                          encoding='utf-8')
         out = Path(self.tmp.name) / f'out-{CANDIDATE_ALT}'
         builder.build(_args(root, out, lmuls=(1, 2), variant='stub', functions=CANDIDATE_ALT))
         manifest = json.loads((out / 'manifest.json').read_text(encoding='utf-8'))
@@ -221,8 +199,9 @@ class SymbolTests(unittest.TestCase):
     def test_wrong_function_exports_are_rejected_for_alt(self):
         """请求另一家族却只导出候选家族符号：必须点名缺失的入口符号。"""
         root = Path(self.tmp.name) / 'wrong-fn'
-        (root / 'entries' / CANDIDATE_ALT).mkdir(parents=True)
-        (root / 'entries' / CANDIDATE_ALT / 'stub_m1.c').write_text(ENTRY, encoding='utf-8')
+        (root / CANDIDATE_ALT).mkdir(parents=True)
+        (root / CANDIDATE_ALT / f'stub-{CANDIDATE_ALT}_m1.c').write_text(ENTRY,
+                                                                          encoding='utf-8')
         with self.assertRaises(ValueError) as caught:
             builder.build(_args(root, Path(self.tmp.name) / 'out-wrong',
                                 lmuls=(1,), variant='stub', functions=CANDIDATE_ALT))

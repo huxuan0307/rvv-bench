@@ -88,11 +88,10 @@ python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA"
   --math-archive "$ARCHIVE_OUT/libmvec-glibc.a"
 ```
 
-- 入口布局（新）：`<fn>/<variant>-<fn>_m<L>.c` 优先且必须自包含；每条格文件只 include
+- 入口布局只有函数优先一种：`<fn>/<variant>-<fn>_m<L>.c` 必须自包含；每条格文件只 include
   `../header/<variant>.h`。`header/<variant>.h` 与 `common/<variant>/*.c` 随快照复制，
   `common/<variant>/*.c`（纯常量表单元）自动编成 support 对象并排在归档最前，不需要
-  `--support`；旧布局 `entries/<fn>/<variant>_m<L>.c` + `kernels/<fn>/` 仅在函数优先文件
-  不存在时兜底（`kernels/common/**` 仍随快照复制，供旧入口的相对 include 解析）。
+  `--support`；缺格文件时构建器直接拒绝并点名，不回退到任何旧目录。
 - 符号契约：请求格必须有且只有一个已定义的 `_ZGV{L}Nxv_<fn>`（`FUNC GLOBAL` 且带
   `[VARIANT_CC]`）；归档里出现**未请求** LMUL 的 `_ZGV{L}Nxv_<fn>` 直接拒收（防错格）；
   同 TU 额外导出的 fixed/masked 入口与内部符号只记录、不报错。
