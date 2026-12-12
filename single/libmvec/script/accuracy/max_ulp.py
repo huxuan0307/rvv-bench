@@ -22,7 +22,7 @@ import argparse
 import csv
 import gzip
 import sys
-from fractions import Fraction
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
 from pathlib import Path
 
 import mpfr_accuracy as core
@@ -42,7 +42,19 @@ def parse_args(argv=None):
     ap.add_argument("--mpfr-library", help="explicit MPFR library")
     ap.add_argument("--precisions", default="512,1024,2048")
     ap.add_argument("--output", type=Path, help="write CSV here instead of stdout")
+    ap.add_argument("--allow-incomplete", action="store_true",
+                    help="diagnostic mode: emit partial rows instead of failing")
     return ap.parse_args(argv)
+
+
+def decimal_text(value, rounding):
+    """Serialize a Fraction as a decimal interval endpoint without float loss."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        decimal = Decimal(value.numerator) / Decimal(value.denominator)
+        quantum = Decimal(1).scaleb(-40)
+        rounded = decimal.quantize(quantum, rounding=rounding)
+        return format(rounded, "f")
 
 
 def update_max(best, mode, upper, lower, sample_id, precision, truth_class):
@@ -107,17 +119,32 @@ def main(argv=None):
             for lmul in lmuls:
                 expected[(function, interface, lmul)] = len(oracles[function][0])
     best = {}
-    try:
-        mpfr = core.MPFR(args.mpfr_library)
-        for key, rows in core.groups(load_rows(args.input), expected, core.MODES):
-            found = max_for_group(mpfr, key, rows, precisions)
-            scope = (key[0], key[1], key[2])
-            for mode, record in found.items():
-                scope_best = best.setdefault(scope, {})
-                update_max(scope_best, mode, record["upper"], record["lower"],
-                           record["sample_id"], record["precision"], record["truth_class"])
-    finally:
-        pass
+    errors = []
+    groups_seen = 0
+    mpfr = core.MPFR(args.mpfr_library)
+    for key, rows in core.groups(load_rows(args.input), expected, core.MODES):
+        groups_seen += 1
+        found = max_for_group(mpfr, key, rows, precisions)
+        scope = (key[0], key[1], key[2])
+        if not found:
+            errors.append(f"{key}: no adjudicable lane (truth or result non-finite/cross-binade)")
+            continue
+        missing = [mode for mode in core.MODES if mode not in found]
+        if missing:
+            errors.append(f"{key}: missing adjudicated modes {','.join(missing)}")
+        for mode, record in found.items():
+            scope_best = best.setdefault(scope, {})
+            update_max(scope_best, mode, record["upper"], record["lower"],
+                       record["sample_id"], record["precision"], record["truth_class"])
+    expected_groups = sum(len(oracles[function][0]) for function in functions)
+    if groups_seen != expected_groups:
+        errors.append(f"group coverage: expected {expected_groups} samples, saw {groups_seen}")
+    if errors and not args.allow_incomplete:
+        for error in errors[:20]:
+            print(f"max_ulp: {error}", file=sys.stderr)
+        print(f"max_ulp: incomplete ({len(errors)} problems); use --allow-incomplete for diagnostics",
+              file=sys.stderr)
+        return 2
     out = sys.stdout if args.output is None else open(args.output, "w", newline="", encoding="utf-8")
     try:
         writer = csv.writer(out, lineterminator="\n")
@@ -130,8 +157,8 @@ def main(argv=None):
                 if record is None:
                     continue
                 writer.writerow((function, interface, lmul, mode,
-                                 format(float(record["upper"]), ".12g"),
-                                 format(float(record["lower"]), ".12g"),
+                                 decimal_text(record["upper"], ROUND_CEILING),
+                                 decimal_text(record["lower"], ROUND_FLOOR),
                                  record["sample_id"], record["precision"],
                                  record["truth_class"]))
     finally:

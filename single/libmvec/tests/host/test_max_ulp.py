@@ -2,6 +2,7 @@
 """最大 ULP 报告的纯函数测试；不运行目标程序或 MPFR。"""
 import sys
 import unittest
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fractions import Fraction
 from pathlib import Path
 
@@ -27,6 +28,19 @@ class UpdateMaxTests(unittest.TestCase):
         M.update_max(best, "RDN", Fraction(1), Fraction(1), "C7", 2048, "normal_range")
         M.update_max(best, "RDN", Fraction(1), Fraction(1), "C8", 2048, "normal_range")
         self.assertEqual(best["RDN"]["sample_id"], "C7")
+
+    def test_decimal_interval_is_rigorous(self):
+        value = Fraction(1, 3)
+        upper = M.decimal_text(value, ROUND_CEILING)
+        lower = M.decimal_text(value, ROUND_FLOOR)
+        self.assertNotIn("E", upper)
+        self.assertLessEqual(Decimal(lower), value)
+        self.assertGreaterEqual(Decimal(upper), value)
+        self.assertLess(lower, upper)
+
+    def test_decimal_keeps_tiny_positive_upper(self):
+        upper = M.decimal_text(Fraction(1, 10 ** 50), ROUND_CEILING)
+        self.assertNotEqual(Decimal(upper), 0)
 
 
 if __name__ == "__main__":
