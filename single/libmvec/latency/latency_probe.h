@@ -89,12 +89,14 @@ extern const lat_probe_group lat_group_atan;
 extern const lat_probe_group lat_group_acos_nx;
 extern const lat_probe_group lat_group_acos_masked;
 extern const lat_probe_group lat_group_exp;
+extern const lat_probe_group lat_group_scalar_exp;
 extern const lat_probe_group lat_group_log;
 extern const lat_probe_group lat_group_sin;
 extern const lat_probe_group lat_group_cos;
 extern const lat_probe_group lat_group_pow;
 
-/* Oracle counters, reset by latency_main.c before every (entry, K) block. */
+/* Legacy check counters, reset by latency_main.c before every (entry, K) block.
+ * The timing driver no longer performs math oracle checks, so they stay zero. */
 void lat_reset_counters(void);
 unsigned lat_checks_count(void);
 unsigned lat_failed_count(void);

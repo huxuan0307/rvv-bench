@@ -201,6 +201,9 @@ lat_print_entries (void)
 #ifdef LAT_GROUP_EXP
   LAT_PRINT_ENTRIES (lat_group_exp);
 #endif
+#ifdef LAT_GROUP_SCALAR_EXP
+  LAT_PRINT_ENTRIES (lat_group_scalar_exp);
+#endif
 #ifdef LAT_GROUP_LOG
   LAT_PRINT_ENTRIES (lat_group_log);
 #endif
@@ -360,6 +363,11 @@ main (void)
 #endif
 #ifdef LAT_GROUP_EXP
   lat_run_group (&lat_group_exp, &checks, &failed);
+  total_checks += checks;
+  total_failed += failed;
+#endif
+#ifdef LAT_GROUP_SCALAR_EXP
+  lat_run_group (&lat_group_scalar_exp, &checks, &failed);
   total_checks += checks;
   total_failed += failed;
 #endif

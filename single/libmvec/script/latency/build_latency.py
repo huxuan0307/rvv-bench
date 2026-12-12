@@ -102,6 +102,9 @@ GROUPS = {
     "atan": dict(header="atan.h", entries=["atan_m1_Nx", "atan_m2_Nx"]),
     "acos_nx": dict(header="acos.h", entries=["acos_m1_Nx", "acos_m2_Nx"]),
     "acos_masked": dict(header="acos.h", entries=["acos_m1_M2", "acos_m2_M4"]),
+    # 纯标量基线：只测标量 libm 的控制链，不引用任何 _ZGV 符号。
+    "scalar_exp": dict(header=None, scalar="exp", binary=False, vector=False,
+                       entries=["exp_scalar"]),
 }
 for _fn, _meta in FAMILIES.items():
     GROUPS[_fn] = dict(header=None, scalar=_meta["scalar"],
@@ -1398,8 +1401,8 @@ def build_paired(args):
         f"prefix={prefix}",
         f"cc={cc}",
         f"gcc={version_of(cc)}",
-        f"libmvec={libs['libmvec.a']['path']}",
-        f"libmvec_sha256={libs['libmvec.a']['sha256']}",
+        f"libmvec={libs['libmvec.a']['path'] if libs.get('libmvec.a') else 'none'}",
+        f"libmvec_sha256={libs['libmvec.a']['sha256'] if libs.get('libmvec.a') else 'none'}",
     ]
     provenance += [f"vector_archive={archive}", f"vector_archive_sha256={archive_sha}",
                    f"vector_archive_members={','.join(archive_members)}"]
@@ -1582,9 +1585,10 @@ def main(argv=None):
     if len(oracle_limits) > 1:
         raise SystemExit(f"mixed ORACLE_LIMIT across headers: {oracle_limits}")
 
-    libs = {name: manifest_lib(cc, prefix, name)
-            for name in ("libmvec.a", "libm.a", "libm-2.44.a", "libc.a",
-                         "libgcc.a")}
+    needs_vector = any(GROUPS[g].get("vector", True) for g in groups)
+    lib_names = (("libmvec.a", "libm.a", "libm-2.44.a", "libc.a", "libgcc.a")
+                 if needs_vector else ("libm.a", "libc.a", "libgcc.a"))
+    libs = {name: manifest_lib(cc, prefix, name) for name in lib_names}
 
     # ---- compile -------------------------------------------------------
     defs_groups = [f"-DLAT_GROUP_{g.upper()}" for g in groups]
@@ -1699,7 +1703,8 @@ def main(argv=None):
                       for m in link_map.split()
                       if "libmvec.a(" in m})
     audit_lines.append("libmvec members pulled: " + (", ".join(members) or "none"))
-    needs_libmvec = any(GROUPS[g]["header"] or GROUPS[g].get("scalar") for g in groups)
+    needs_libmvec = any(GROUPS[g]["header"] or GROUPS[g].get("vector", True)
+                        for g in groups)
     if needs_libmvec and not members:
         audit_failed.append("no libmvec.a member pulled; -lm did not reach libmvec")
     if not needs_libmvec and members:
@@ -1769,8 +1774,8 @@ def main(argv=None):
         f"prefix={prefix}",
         f"cc={cc}",
         f"gcc={version_of(cc)}",
-        f"libmvec={libs['libmvec.a']['path']}",
-        f"libmvec_sha256={libs['libmvec.a']['sha256']}",
+        f"libmvec={libs['libmvec.a']['path'] if libs.get('libmvec.a') else 'none'}",
+        f"libmvec_sha256={libs['libmvec.a']['sha256'] if libs.get('libmvec.a') else 'none'}",
         "math_archive=installed",
         f"data_dir={data_dir}",
         f"groups={','.join(groups)}",
@@ -1790,7 +1795,10 @@ def main(argv=None):
         "".join(f"{sha256(p)}  {p}\n" for p in (elf, bin_) if p.exists()))
 
     print(f"BUILD_OK tag={args.tag} elf={elf}")
-    print(f"  libmvec.a sha256={libs['libmvec.a']['sha256']}")
+    if libs.get("libmvec.a"):
+        print(f"  libmvec.a sha256={libs['libmvec.a']['sha256']}")
+    else:
+        print("  libmvec.a=none (scalar-only image)")
     print(f"  bin sha256={sha256(bin_)} members={','.join(members) or 'none'}")
     for line in audit_lines:
         print("  " + line)

@@ -455,6 +455,12 @@ def expected_plan(entry, suite, name):
             wanted_modes = tuple(modes)
         elif profile == 'n16-trim':
             wanted_modes = N16_TRIM_MODES
+        elif (profile in ('full', 'n16') and isinstance(modes, list)
+              and modes == ['scalar_strict']):
+            # A scalar baseline image measures exactly one mode, without the
+            # vector/candidate columns.  Its case name is still the ordinary
+            # perf-<function>-<mode> form.
+            wanted_modes = ('scalar_strict',)
         elif isinstance(modes, list) and tuple(modes) in (MODES, MODES_LMUL48,
                                                           MODES_AUTO_LMUL48):
             wanted_modes = tuple(modes)

@@ -26,6 +26,28 @@ python3 -B "$S/build_latency.py" --protocol paired \
 - 构建目录含 ELF/BIN、编译命令、快照和 SHA256、链接映射、依赖审计及机器用 manifest。`--skip-audit` 只让审计失败的镜像保留下来，不能把失败改为通过；未冻结的语料和审计失败的构建只用于诊断。
 - LTO 依赖自动审计只是筛查。验收须逐格检查最终 ELF：`rdcycle` 确实包围实际目标调用；延迟路径从返回寄存器经过桥接写回下次调用的 ABI 实参并跨回边，不能只有一条未被消费的同源 `vfsub`；吞吐路径的实参从独立种子加载而不是上一次调用的结果。找不到明确计时边界、返回到实参的数据流或独立种子加载，不能仅凭自动审计成功签收。
 
+## 标量基线延迟
+
+标量基线只需要标量 libm 的串联调用，不需要 libmvec。`scalar_exp` 组只编译
+`exp_scalar` 一个探针，不引用 `_ZGV` 符号，构建器按 `vector=False` 跳过
+`libmvec.a` 和 `libm-2.44.a`：
+
+```sh
+python3 -B "$S/build_latency.py" --prefix "$PREFIX" \
+  --output "$SCALAR_OUT" --groups scalar_exp --entries exp_scalar \
+  --tag scalar-expf --k-list 0,4,8,16,32 --rounds 10 --prelude 16
+
+python3 -B "$S/run_latency.py" --bin "$SCALAR_OUT/latency-scalar-expf.bin" \
+  --output "$RUN" --kind gsim --emu "$EMU" --reference "$REF" \
+  --dramsim3-ini "$DRAM_INI" --timeout 24h
+
+python3 -B "$S/latency_parse.py" --run "$RUN" --output-dir "$ANALYSIS"
+```
+
+`fit.csv` 的斜率是标量 `exp` 控制链的 cycles/chained call；这条链使用与向量
+`exp_scalar` 相同的 branchless map，因此可与后续向量入口同口径比较。精度不在
+这里判定，由独立 accuracy 测试负责。
+
 ## 配对协议 2
 
 紧凑计时日志按 [paired_protocol.h](paired_protocol.h) 编码：`PAIR_HEADER` 固定矩阵和计时配置，`PAIR_CASE` 在第一条 `P` 前完整映射索引、ABI、函数、`L`；`PAIR_SEED` 绑定各函数的 `N` 前缀。`count` 是加载的最大请求前缀，非整个头的 `DATA_COUNT`。窗行为：

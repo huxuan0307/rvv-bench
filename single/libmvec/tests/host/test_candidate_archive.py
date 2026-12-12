@@ -437,6 +437,17 @@ class SingleModePlanTests(unittest.TestCase):
                 self.assertEqual(plan['modes'], [mode])
                 self.assertEqual(plan['wire_format'], 'csv3')
 
+    def test_scalar_single_mode_plan_is_accepted(self):
+        # baseline 只测一个标量模式，不带任何向量/candidate 列。
+        case = self.manifest_case(function=CANDIDATE, mode='scalar_strict')
+        case['expected'].update(profile='full', lengths=[16, 128, 1024],
+                                batches=[1, 4], sample_count=60,
+                                calibration_count=180)
+        case['name'] = f'perf-{CANDIDATE}-scalar_strict'
+        plan = runner_common.expected_plan(
+            case, 'performance', case['name'])
+        self.assertEqual(plan['modes'], ['scalar_strict'])
+
     def test_unknown_single_mode_is_rejected(self):
         with self.assertRaises(runner_common.ManifestError):
             runner_common.expected_plan(

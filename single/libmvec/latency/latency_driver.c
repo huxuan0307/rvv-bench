@@ -50,7 +50,7 @@ static const uint64_t *const lat_input = input_bits;
  * exp/log/pow need a domain near (0, 2]; sin/cos also cover reduction inputs. */
 #define LAT_HAVE_ORACLE 1
 #define LAT_ORACLE_SCALAR 1
-#if defined(LAT_GROUP_EXP)
+#if defined(LAT_GROUP_EXP) || defined(LAT_GROUP_SCALAR_EXP)
 static const uint64_t lat_scalar_input[8] = {
   0x3fe0000000000000ULL,	/*  0.5  */
   0x3ff8000000000000ULL,	/*  1.5  */
@@ -1095,6 +1095,29 @@ static const lat_probe exp_probes[] = {
 const lat_probe_group lat_group_exp
   = {"exp", exp_probes, LAT_PROBE_COUNT (exp_probes)};
 #endif /* LAT_GROUP_EXP */
+
+/* ------------------------------------------------------------------------
+ * scalar_exp: the scalar libm control chain alone, without any vector symbol.
+ * This is the baseline-latency image: it has the same closed K loop and
+ * branchless map as exp_scalar, but the driver contains no _ZGV references.
+ * ------------------------------------------------------------------------ */
+#ifdef LAT_GROUP_SCALAR_EXP
+#if !LAT_HAVE_ORACLE || !LAT_ORACLE_SCALAR
+#error "LAT_GROUP_SCALAR_EXP needs -DLAT_SCALAR_ORACLE=1"
+#endif
+#define LAT_EXP_GAIN 0.3032653298563167
+static double
+lat_scalar_map_exp (double y)
+{
+  return LAT_EXP_GAIN * lat_scalar_clamp (y, 1.0, 2.5);
+}
+LAT_DEFINE_SCALAR_MAP_PROBE (exp_scalar, "exp_scalar", lat_scalar_map_exp, exp)
+static const lat_probe scalar_exp_probes[] = {
+  {"exp_scalar", probe_exp_scalar},
+};
+const lat_probe_group lat_group_scalar_exp
+  = {"scalar_exp", scalar_exp_probes, LAT_PROBE_COUNT (scalar_exp_probes)};
+#endif /* LAT_GROUP_SCALAR_EXP */
 
 /* ------------------------------------------------------------------------
  * log: 8 ABI variants + 8 independent-call throughput probes + scalar libm
