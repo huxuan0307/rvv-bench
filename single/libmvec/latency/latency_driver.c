@@ -50,7 +50,7 @@ static const uint64_t *const lat_input = input_bits;
  * exp/log/pow need a domain near (0, 2]; sin/cos also cover reduction inputs. */
 #define LAT_HAVE_ORACLE 1
 #define LAT_ORACLE_SCALAR 1
-#if defined(LAT_GROUP_EXP) || defined(LAT_GROUP_SCALAR_EXP)
+#if defined(LAT_GROUP_EXP)
 static const uint64_t lat_scalar_input[8] = {
   0x3fe0000000000000ULL,	/*  0.5  */
   0x3ff8000000000000ULL,	/*  1.5  */
@@ -1097,27 +1097,84 @@ const lat_probe_group lat_group_exp
 #endif /* LAT_GROUP_EXP */
 
 /* ------------------------------------------------------------------------
- * scalar_exp: the scalar libm control chain alone, without any vector symbol.
- * This is the baseline-latency image: it has the same closed K loop and
- * branchless map as exp_scalar, but the driver contains no _ZGV references.
+ * scalar: a function-generic scalar libm control chain.  The build selects
+ * the callee and seed; this translation unit contains no function name and no
+ * vector symbol, so it is the baseline-latency image for any scalar function.
  * ------------------------------------------------------------------------ */
-#ifdef LAT_GROUP_SCALAR_EXP
-#if !LAT_HAVE_ORACLE || !LAT_ORACLE_SCALAR
-#error "LAT_GROUP_SCALAR_EXP needs -DLAT_SCALAR_ORACLE=1"
+#ifdef LAT_GROUP_SCALAR
+#ifndef LAT_SCALAR_FN
+#error "LAT_GROUP_SCALAR needs -DLAT_SCALAR_FN=<function>"
 #endif
-#define LAT_EXP_GAIN 0.3032653298563167
+#ifndef LAT_SCALAR_NAME
+#error "LAT_GROUP_SCALAR needs -DLAT_SCALAR_NAME=\"<case>\""
+#endif
+#ifndef LAT_SCALAR_SEED_BITS
+#error "LAT_GROUP_SCALAR needs -DLAT_SCALAR_SEED_BITS=<bits>"
+#endif
+#ifndef LAT_SCALAR_FLOAT
+#define LAT_SCALAR_FLOAT 0
+#endif
 static double
-lat_scalar_map_exp (double y)
+lat_scalar_seed (void)
 {
-  return LAT_EXP_GAIN * lat_scalar_clamp (y, 1.0, 2.5);
+#if LAT_SCALAR_FLOAT
+  union { uint32_t u; float f; } v = { .u = (uint32_t) LAT_SCALAR_SEED_BITS };
+  return (double) v.f;
+#else
+  union { uint64_t u; double d; } v = { .u = (uint64_t) LAT_SCALAR_SEED_BITS };
+  return v.d;
+#endif
 }
-LAT_DEFINE_SCALAR_MAP_PROBE (exp_scalar, "exp_scalar", lat_scalar_map_exp, exp)
-static const lat_probe scalar_exp_probes[] = {
-  {"exp_scalar", probe_exp_scalar},
+static void
+probe_scalar (unsigned k, unsigned round, lat_window *w)
+{
+  static double state;
+  double seed = lat_scalar_seed ();
+  double x;
+  if (round == 0)
+    {
+      x = seed;
+      for (unsigned i = 0; i < LAT_PRELUDE; ++i)
+	{
+#if LAT_SCALAR_FLOAT
+	  double y = (double) LAT_SCALAR_FN ((float) x);
+#else
+	  double y = (double) LAT_SCALAR_FN (x);
+#endif
+	  x = (y - y) + seed;
+	}
+    }
+  else
+    x = state;
+  w->begin = LAT_WIN_BEGIN ();
+  for (unsigned i = 0; i < k; ++i)
+    {
+#if LAT_SCALAR_FLOAT
+      double y = (double) LAT_SCALAR_FN ((float) x);
+#else
+      double y = (double) LAT_SCALAR_FN (x);
+#endif
+      x = (y - y) + seed;
+    }
+  w->cycles = LAT_WIN_END () - w->begin;
+  state = x;
+  w->chain_checksum = lat_bits (&state);
+  {
+    double out;
+#if LAT_SCALAR_FLOAT
+    out = (double) LAT_SCALAR_FN ((float) seed);
+#else
+    out = (double) LAT_SCALAR_FN (seed);
+#endif
+    w->checksum = lat_bits (&out);
+  }
+}
+static const lat_probe scalar_probes[] = {
+  {LAT_SCALAR_NAME, probe_scalar},
 };
-const lat_probe_group lat_group_scalar_exp
-  = {"scalar_exp", scalar_exp_probes, LAT_PROBE_COUNT (scalar_exp_probes)};
-#endif /* LAT_GROUP_SCALAR_EXP */
+const lat_probe_group lat_group_scalar
+  = {"scalar", scalar_probes, LAT_PROBE_COUNT (scalar_probes)};
+#endif /* LAT_GROUP_SCALAR */
 
 /* ------------------------------------------------------------------------
  * log: 8 ABI variants + 8 independent-call throughput probes + scalar libm

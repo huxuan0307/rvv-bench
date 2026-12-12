@@ -29,7 +29,7 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
 - `--pair-check` 打印自动链与手写链的差，用于确认两套调用路径仍然一致。
 - 输出：`summary.csv`，每行 `mean_cycles_per_call`、`min_window_cycles`、`sample_cv`、`quality`、`gate`。
 - 正式档：同命令去掉 `--profile fast`（默认 full）或显式 `--profile full`，独立运行、独立登记。
-- 标量基线：`build_latency.py --groups scalar_exp --entries exp_scalar` 构建无 `_ZGV` 的纯标量镜像，`run_latency.py` 用 gsim 运行，`latency_parse.py` 拟合 `cycles/chained call`；不需要 libmvec，也不做运行时数学检查。
+- 标量基线：`build_latency.py --groups scalar --function <fn> --scalar-type float --seed-bits <bits>` 构建无 `_ZGV` 的纯标量镜像，`run_latency.py` 用 gsim 运行，`latency_parse.py` 拟合 `cycles/chained call`；不需要 libmvec，也不做运行时数学检查。
 
 ### 1.1 binary32 家族（f32，`_ZGV{L}Nxv_<fn>`）
 

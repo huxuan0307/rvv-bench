@@ -102,9 +102,8 @@ GROUPS = {
     "atan": dict(header="atan.h", entries=["atan_m1_Nx", "atan_m2_Nx"]),
     "acos_nx": dict(header="acos.h", entries=["acos_m1_Nx", "acos_m2_Nx"]),
     "acos_masked": dict(header="acos.h", entries=["acos_m1_M2", "acos_m2_M4"]),
-    # 纯标量基线：只测标量 libm 的控制链，不引用任何 _ZGV 符号。
-    "scalar_exp": dict(header=None, scalar="exp", binary=False, vector=False,
-                       entries=["exp_scalar"]),
+    # 纯标量基线：条目由 --function 在运行时派生，不写入函数名。
+    "scalar": dict(header=None, vector=False, entries=[]),
 }
 for _fn, _meta in FAMILIES.items():
     GROUPS[_fn] = dict(header=None, scalar=_meta["scalar"],
@@ -1452,6 +1451,12 @@ def main(argv=None):
                     help="untimed chain steps to reach the closed-loop operating point")
     ap.add_argument("--entries", default="",
                     help="optional ';' or ',' separated allow list of entry names")
+    ap.add_argument("--function", default=None,
+                    help="scalar group: scalar libm function to measure (required)")
+    ap.add_argument("--scalar-type", choices=("double", "float"), default="double",
+                    help="scalar group: C type of the measured function")
+    ap.add_argument("--seed-bits", type=lambda s: int(s, 0), default=None,
+                    help="scalar group: IEEE bit pattern of the fixed seed")
     ap.add_argument("--serial", type=int, default=0, choices=[0, 1],
                     help="bracket each window with sfence.vma (1) or not (0)")
     ap.add_argument("--triplet", default="riscv64-unknown-linux-gnu")
@@ -1568,6 +1573,24 @@ def main(argv=None):
     if unknown:
         raise SystemExit(f"unknown group(s): {unknown}; known: {list(GROUPS)}")
 
+    scalar_entry = None
+    if "scalar" in groups:
+        if not args.function:
+            raise SystemExit("--groups scalar requires --function")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.function):
+            raise SystemExit("--function: invalid C identifier")
+        if args.seed_bits is None:
+            raise SystemExit("--groups scalar requires --seed-bits")
+        width = 32 if args.scalar_type == "float" else 64
+        if not 0 <= args.seed_bits < (1 << width):
+            raise SystemExit(f"--seed-bits does not fit a {width}-bit float")
+        scalar_entry = f"{args.function}_scalar"
+        GROUPS["scalar"]["entries"] = [scalar_entry]
+        PROBE_FUNCS[scalar_entry] = "probe_scalar"
+        AUDIT[scalar_entry] = dict(
+            callee=args.function, vfp_min=0, loop=True, scalar_map_min=2,
+            scalar_ret_inputs=1, note="generic scalar libm control chain")
+
     if any(GROUPS[g]["header"] for g in groups) and not args.data_dir:
         raise SystemExit("these groups require --data-dir")
     data_dir = Path(args.data_dir).expanduser().resolve() if args.data_dir else None
@@ -1623,6 +1646,11 @@ def main(argv=None):
         hdr = GROUPS[g]["header"]
         if hdr:
             extra += [f'-DLAT_DATA_HEADER="{hdr}"', "-I", str(data_dir)]
+        elif g == "scalar":
+            extra += [f"-DLAT_SCALAR_FN={args.function}",
+                      f'-DLAT_SCALAR_NAME="{scalar_entry}"',
+                      f"-DLAT_SCALAR_SEED_BITS=0x{args.seed_bits:x}",
+                      f"-DLAT_SCALAR_FLOAT={1 if args.scalar_type == 'float' else 0}"]
         elif GROUPS[g].get("scalar"):
             extra += ["-DLAT_SCALAR_ORACLE=1",
                       f"-DLAT_SCALAR_FN={GROUPS[g]['scalar']}"]

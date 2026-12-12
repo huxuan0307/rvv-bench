@@ -28,24 +28,26 @@ python3 -B "$S/build_latency.py" --protocol paired \
 
 ## 标量基线延迟
 
-标量基线只需要标量 libm 的串联调用，不需要 libmvec。`scalar_exp` 组只编译
-`exp_scalar` 一个探针，不引用 `_ZGV` 符号，构建器按 `vector=False` 跳过
-`libmvec.a` 和 `libm-2.44.a`：
+标量基线只需要标量 libm 的串联调用，不需要 libmvec。`scalar` 组在构建时由
+`--function`/`--scalar-type`/`--seed-bits` 派生唯一探针，脚本和驱动里不写函数名；
+它不引用 `_ZGV` 符号，构建器按 `vector=False` 跳过 `libmvec.a` 和
+`libm-2.44.a`：
 
 ```sh
 python3 -B "$S/build_latency.py" --prefix "$PREFIX" \
-  --output "$SCALAR_OUT" --groups scalar_exp --entries exp_scalar \
-  --tag scalar-expf --k-list 0,4,8,16,32 --rounds 10 --prelude 16
+  --output "$SCALAR_OUT" --groups scalar --function "$FUNCTION" \
+  --scalar-type float --seed-bits "$SEED_BITS" --entries "${FUNCTION}_scalar" \
+  --tag scalar-baseline --k-list 0,4,8,16,32 --rounds 10 --prelude 16
 
-python3 -B "$S/run_latency.py" --bin "$SCALAR_OUT/latency-scalar-expf.bin" \
+python3 -B "$S/run_latency.py" --bin "$SCALAR_OUT/latency-scalar-baseline.bin" \
   --output "$RUN" --kind gsim --emu "$EMU" --reference "$REF" \
   --dramsim3-ini "$DRAM_INI" --timeout 24h
 
 python3 -B "$S/latency_parse.py" --run "$RUN" --output-dir "$ANALYSIS"
 ```
 
-`fit.csv` 的斜率是标量 `exp` 控制链的 cycles/chained call；这条链使用与向量
-`exp_scalar` 相同的 branchless map，因此可与后续向量入口同口径比较。精度不在
+`fit.csv` 的斜率是所选标量函数的串联调用 cycles/chained call；这条链使用函数
+无关的 branchless 回灌（`y-y+seed`），因此可与后续向量入口同口径比较。精度不在
 这里判定，由独立 accuracy 测试负责。
 
 ## 配对协议 2

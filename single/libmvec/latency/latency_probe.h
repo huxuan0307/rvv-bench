@@ -89,7 +89,7 @@ extern const lat_probe_group lat_group_atan;
 extern const lat_probe_group lat_group_acos_nx;
 extern const lat_probe_group lat_group_acos_masked;
 extern const lat_probe_group lat_group_exp;
-extern const lat_probe_group lat_group_scalar_exp;
+extern const lat_probe_group lat_group_scalar;
 extern const lat_probe_group lat_group_log;
 extern const lat_probe_group lat_group_sin;
 extern const lat_probe_group lat_group_cos;
