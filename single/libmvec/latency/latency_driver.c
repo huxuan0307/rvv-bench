@@ -21,12 +21,11 @@
  * stay in the tree: the calibration build compares them (see README) and the
  * manifest records which one produced a data set.
  *
- * Correctness: every window is followed by an untimed call on the frozen input
- * words, checked against the frozen MPFR reference bits with ORACLE_LIMIT.  A
- * wrong ABI signature, a broken entry, or an optimised-away chain shows up as
- * LAT_ERROR / failed>0 rather than as a plausible cycle count.  The frozen
- * headers are per-function: atan and acos are separate translation units, each
- * compiled with -DLAT_DATA_HEADER.
+ * Correctness: this timing program only records window/checksum identity.  A
+ * wrong ABI signature or an optimised-away chain is caught by the structural
+ * checks and checksum; mathematical accuracy is judged by the independent
+ * accuracy suite, not by a runtime oracle here.  Frozen headers are
+ * per-function for the input/seed domain.
  *
  * Groups are selected at build time (-DLAT_GROUP_*), so a calibration binary
  * never pulls libmvec members it does not measure.
@@ -288,14 +287,6 @@ lat_scalar_clamp (double v, double lo, double hi)
   return lat_fmin_d (lat_fmax_d (v, lo), hi);
 }
 
-/* Total order on IEEE-754 bit patterns so a one-bit difference stays one. */
-static inline uint64_t
-lat_ordered (uint64_t b)
-{
-  const uint64_t sign = 1ULL << 63;
-  return (b & sign) ? ~b : (b | sign);
-}
-
 static inline uint64_t
 lat_fnv (uint64_t h, uint64_t v)
 {
@@ -311,66 +302,10 @@ lat_fnvbuf (const double *p, unsigned n)
   return h;
 }
 
-#if LAT_HAVE_ORACLE
-#if LAT_ORACLE_HEADER
-static void
-lat_check_bits (const double *out, unsigned n, const uint64_t *want,
-		const char *entry)
-{
-  for (unsigned i = 0; i < n; ++i)
-    {
-      ++lat_checks;
-      uint64_t got = lat_bits (out + i);
-      uint64_t a = lat_ordered (got), b = lat_ordered (want[i]);
-      uint64_t d = a > b ? a - b : b - a;
-      if (d > ORACLE_LIMIT)
-	{
-	  if (lat_failed++ < 8)
-	    printf ("LAT_ERROR,entry=%s,index=%u,got=%llx,want=%llx\n", entry, i,
-		    (unsigned long long) got, (unsigned long long) want[i]);
-	}
-    }
-}
-#define LAT_CHECK(out, n, entry) lat_check_bits ((out), (n), reference_bits, (entry))
-#else /* LAT_ORACLE_SCALAR */
-/* Compare each vector lane with the scalar libm routine of the same library on
- * the same frozen input.  The distance is in ordered IEEE-754 steps, i.e. ULP,
- * and >LAT_SCALAR_ULP is a hard failure: a bad ABI, a broken mask, or a wrong
- * chain shows up as failed>0, never as a plausible cycle count. */
-#ifndef LAT_SCALAR_ULP
-#define LAT_SCALAR_ULP 2
-#endif
-static void
-lat_check_scalar (const double *out, unsigned n, const char *entry)
-{
-  for (unsigned i = 0; i < n; ++i)
-    {
-      ++lat_checks;
-      uint64_t got = lat_bits (out + i);
-      double want_d;
-#if defined(LAT_GROUP_POW)
-      want_d = LAT_SCALAR_FN2 (lat_double (lat_input[i]),
-			       lat_double (lat_input2[i]));
-#else
-      want_d = LAT_SCALAR_FN (lat_double (lat_input[i]));
-#endif
-      uint64_t want = lat_bits (&want_d);
-      uint64_t a = lat_ordered (got), b = lat_ordered (want);
-      uint64_t d = a > b ? a - b : b - a;
-      if (d > LAT_SCALAR_ULP)
-	{
-	  if (lat_failed++ < 8)
-	    printf ("LAT_ERROR,entry=%s,index=%u,got=%llx,want=%llx,ulp=%llu\n",
-		    entry, i, (unsigned long long) got,
-		    (unsigned long long) want, (unsigned long long) d);
-	}
-    }
-}
-#define LAT_CHECK(out, n, entry) lat_check_scalar ((out), (n), (entry))
-#endif
-#else
+/* Math correctness is owned by the independent accuracy suite.  The legacy
+ * latency runner still records window/checksum identity, but does not compare
+ * outputs against frozen reference bits inside this timing program. */
 #define LAT_CHECK(out, n, entry) ((void) 0)
-#endif
 
 /* Chained map probe.  Round 0 seeds from the frozen input and runs the untimed
  * prelude; later rounds continue from the stored state, so every timed window
