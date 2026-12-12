@@ -143,7 +143,7 @@ def main(argv=None):
     errors = []
     groups_seen = 0
     mpfr = core.MPFR(args.mpfr_library)
-    for key, rows in core.groups(load_rows(args.input), expected, core.MODES):
+    for key, rows in core.groups(load_rows(args.input), expected, modes):
         groups_seen += 1
         found = max_for_group(mpfr, key, rows, precisions, modes)
         scope = (key[0], key[1], key[2])

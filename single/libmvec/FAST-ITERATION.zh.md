@@ -130,10 +130,10 @@ python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA"
 3. **小样本目标采集**（NEMU，最贵的环节）：`rounding_accuracy.py run --samples N --max-instr CAP ...`。`--samples N` 每函数、每入口范围抽取 N 条冻结语料；`CAP` 是该次所有镜像共享的 guest 指令上限。**本轮总预算 1,000,000,000 条 guest 指令是整轮共享的，不是每镜像额度**；先用两个小量点实测指令数与 NEMU 墙钟，再拟合出批量规模。
 4. **完整性核验**：`rounding_accuracy.py analyze ...` 核对原始执行记录、`GOOD TRAP`、`0 < guest_instructions < max_instr`，输出 `lanes.csv.gz` 与 `COMPLETE.csv`。
 5. **主机 MPFR 判档**（采集之后，分钟级）：`mpfr_accuracy.py analyze --profile unit --samples N --max-ulp 1` 与 `--max-ulp 3.5` **用同一份采集各判一次**，不重跑目标；同时给 `精确 oracle`、函数/接口/LMUL、`--capture-complete`。每个样本独立判 pass/fail/unresolved，必需样本缺失或未决不能签收该档。
-6. **标量基线采集**（无 libmvec）：`scalar_capture.py --cc <gcc> --header <冻结头>/expf.h --function expf --output <运行目录> --nemu <nemu>` 直接调用标量 libm，逐个语料采集 RNE/RTZ/RDN/RUP/RMM 五个 frm 作为原始证据，写出九列 `lanes.csv`；随后用 `mpfr_accuracy.py <lanes.csv> --oracle-dir <冻结头目录> --profile perf --functions expf --interfaces scalar --lmuls 1 --scalar` 判独立 MPFR 真值。对外 ULP 数值只以 RTN/RNE 为准，其他 frm 不参与最大 ULP；该入口只采标量观测，不做运行时参考位比较。
+6. **标量基线采集**（无 libmvec）：`scalar_capture.py --cc <gcc> --header <冻结头>/expf.h --function expf --output <运行目录> --nemu <nemu>` 直接调用标量 libm，默认只采集 RNE（round-to-nearest, ties-to-even）并写出九列 `lanes.csv`；随后用 `max_ulp.py <lanes.csv> --oracle-dir <冻结头目录> --profile perf --functions expf --scalar --frm RNE` 判独立 MPFR 最大 ULP。`--all-frms` 仅保留为历史诊断入口，S1 不使用。该入口只采标量观测，不做运行时参考位比较。
 7. **行为快查**（不判真值）：`frm_observe.py run` / `compare` 观察五种 frm 下的输出位型、返回 frm/fflags/errno 与粘滞位；`rounding_group_compare.py` 只描述两组差异，不判对错。
 
-- 快档边界：小 `--samples` + 小 `--max-instr` 只用于"路径通不通、采集与判档链路是否可用"；任何 `PASS` 分类、非 RNE 的历史分箱、build-only 或主机测试都不是数值通过；数值通过只认 RTN/RNE 的严格 ULP 上界。
+- 快档边界：小 `--samples` + 小 `--max-instr` 只用于"路径通不通、采集与判档链路是否可用"；任何 `PASS` 分类、非 RNE 的历史分箱、build-only 或主机测试都不是数值通过；数值通过只认 RNE-only 的严格 ULP 上界。
 - 正式档：全冻结 corpus、全样本、最终安装库与消费者 LTO off/on 各自判定；G3 用最终产物重做，G5 由审阅人用原始位型与冻结 oracle 复算。
 
 ## 4. 迭代节奏（建议流程）

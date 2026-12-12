@@ -2,10 +2,11 @@
 """Capture scalar_strict rounding observations from the frozen corpus.
 
 This is the scalar counterpart of the vector accuracy collector.  It links one
-ordinary scalar libm call (no libmvec and no vector probe), runs the five
-RISC-V rounding modes, and writes the nine-column lanes CSV consumed by
-mpfr_accuracy.py.  Truth and ULP statistics stay in that independent analyzer;
-this tool only records the raw observations and their identity.
+ordinary scalar libm call (no libmvec and no vector probe), runs RNE
+(round-to-nearest, ties-to-even) by default, and writes the nine-column lanes
+CSV consumed by the independent analyzer.  The legacy five-mode capture is
+available only through --all-frms for historical diagnostics; S1 uses RNE only.
+This tool only records the raw observations and their identity.
 """
 from __future__ import annotations
 
@@ -92,6 +93,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="capture directory; created if absent")
     parser.add_argument("--samples", type=int, default=0,
                         help="prefix count; default: all DATA_COUNT entries")
+    frm_group = parser.add_mutually_exclusive_group()
+    frm_group.add_argument("--frm", choices=("RNE",), default="RNE",
+                           help="scalar accuracy frm; RNE is the canonical and default mode")
+    frm_group.add_argument("--all-frms", action="store_true",
+                           help="legacy diagnostic: capture all five RISC-V frms")
     parser.add_argument("--nemu", type=Path, help="NEMU executable; omit with --build-only")
     parser.add_argument("--max-instr", type=int, default=2_000_000_000)
     parser.add_argument("--timeout", type=int, default=1800)
@@ -111,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     samples = count if args.samples == 0 else args.samples
     if not 0 < samples <= count:
         raise SystemExit(f"--samples must be in 1..{count}")
+    frm_count = 5 if args.all_frms else 1
+    frm_name = "RNE" if not args.all_frms else "ALL"
     if args.nemu or not args.build_only:
         if args.nemu is None:
             raise SystemExit("--nemu is required unless --build-only is used")
@@ -131,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     obj = build / "scalar_capture.o"
     run([cc, *compile_flags, f'-DDATA_HEADER="{header.name}"',
          "-DSINGLE=1", "-DFUNC=" + args.function, f"-DSAMPLE_COUNT={samples}",
+         f"-DFRM_COUNT={frm_count}",
          "-c", str(ACCURACY / "scalar_capture.c"), "-o", str(obj)], "compile scalar capture")
     runtime = build / "runtime.o"
     run([cc, *common, "-O2", "-ffreestanding", "-fno-builtin", "-fno-tree-vectorize",
@@ -171,13 +180,15 @@ def main(argv: list[str] | None = None) -> int:
                 index, frm, x_bits, y_bits, flags, error = match.groups()
                 observations.append((int(index), int(frm), int(x_bits, 16),
                                      int(y_bits, 16), int(flags), int(error)))
-        expected = samples * 5
+        expected = samples * frm_count
+        expected_frms = list(range(frm_count))
         if len(observations) != expected:
             raise SystemExit(f"expected {expected} observations, got {len(observations)}")
         for index in range(samples):
-            block = observations[index * 5:(index + 1) * 5]
-            if [row[0] for row in block] != [index] * 5 or [row[1] for row in block] != list(range(5)):
-                raise SystemExit("observation order is not sample-major/frm 0..4")
+            block = observations[index * frm_count:(index + 1) * frm_count]
+            if ([row[0] for row in block] != [index] * frm_count
+                    or [row[1] for row in block] != expected_frms):
+                raise SystemExit(f"observation order is not sample-major/{frm_name} frm order")
         lanes = output / "lanes.csv"
         with lanes.open("w", newline="", encoding="utf-8") as stream:
             stream.write("function,interface,lmul,sample_id,frm,x_bits,z_bits,y_bits,ref_bits\n")
@@ -203,13 +214,14 @@ def main(argv: list[str] | None = None) -> int:
             f"nemu_sha256\t{sha(args.nemu.expanduser().resolve())}\n"
             f"libm\t{libm}\n"
             f"libm_sha256\t{sha(libm)}\n"
-            f"observations\t{len(observations)}\n",
+            f"observations\t{len(observations)}\n"
+            f"frm\t{frm_name}\n",
             encoding="utf-8")
         print(f"lanes={lanes}")
         print(f"capture={summary}")
-        print("judge: python3 -B script/accuracy/mpfr_accuracy.py "
+        print("judge: python3 -B script/accuracy/max_ulp.py "
               f"{lanes} --oracle-dir {header.parent} --profile perf "
-              f"--functions {args.function} --interfaces scalar --lmuls 1 --scalar")
+              f"--functions {args.function} --scalar --frm {frm_name}")
     else:
         print(f"binary={image}")
         print(f"binary_sha256={sha(image)}")
