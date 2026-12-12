@@ -79,11 +79,11 @@ Verilator 短 trace（含 FST 波形）：
 ```sh
 python3 -B single/libmvec/script/run_trace_verilator.py \
   --trace label1=<trace-manifest-1> [--trace label2=<trace-manifest-2>] \
-  --emu <non-static-verilator-emu> --reference <refmodel> --dramsim3-ini <ini> \
+  --emu <non-static-verilator-emu> --reference <refmodel> \
   --output <new-timestamped-run-dir> [--seed 123456789] [--jobs 3] [--timeout 48h]
 ```
 
-- `--emu`、`--reference`、`--dramsim3-ini` **必须全部显式**，不做隐式版本猜测；输出目录必须全新
+- `--emu`、`--reference` **必须全部显式**，不做隐式版本猜测；输出目录必须全新
   （脚本拒绝已存在/符号链接路径），按仓库规范带日期时间命名且不得位于 build 路径。
 - 每个 case 独立 `work/`、staged BIN、`trace.fst`（`--dump-wave --dump-commit-trace`）；单 case
   `result.csv` 与汇总 `results.csv` 记录 label/mode/status/reasons/rc/timed_out/aborted/耗时/

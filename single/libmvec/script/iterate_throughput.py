@@ -33,7 +33,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PY = sys.executable
-DEFAULT_DRAM_INI = HERE.parent / 'config' / 'dramsim3-ddr4-2ch.ini'
 STAMP = '%Y%m%d-%H%M%S'
 
 WINDOW_MIN = 20_000                      # 兜底（无法判定 LMUL 时）
@@ -130,8 +129,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help='逗号分隔的测量模式')
     ap.add_argument('--emu', required=True, help='动态链接的 gsim 可执行文件')
     ap.add_argument('--reference', required=True, help='DiffTest 参考共享库')
-    ap.add_argument('--dramsim3-ini', default=None,
-                    help='DRAMSim3 配置；省略时用 config/dramsim3-ddr4-2ch.ini')
     ap.add_argument('--profile', choices=sorted(PROFILES), default='fast',
                     help='fast=自适应 R（默认）；full=R32 正式档')
     ap.add_argument('--target-window', type=int, default=TARGET_WINDOW,
@@ -321,7 +318,7 @@ def run_gsim(args, out: Path, unit: dict) -> tuple[Path, float]:
             '--manifest', str(unit['manifest']), '--output', str(rundir),
             '--jobs', '1', '--timeout', args.timeout,
             '--emu', args.emu, '--reference', args.reference,
-            '--dramsim3-ini', args.dramsim3_ini, '--seed', args.seed,
+            '--seed', args.seed,
             '--no-smoke']
     run(argv, out / 'log' / f'{label}-gsim', f'gsim {label}')
     return rundir, time.time() - started
@@ -455,8 +452,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     args = parse_args(argv)
-    if args.dramsim3_ini is None:
-        args.dramsim3_ini = str(DEFAULT_DRAM_INI)
     functions = [name for name in args.case.split(',') if name.strip()]
     modes = [name for name in args.modes.split(',') if name.strip()]
     n, k = int(args.lengths), int(args.batches)

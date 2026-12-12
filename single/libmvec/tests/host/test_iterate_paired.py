@@ -25,7 +25,7 @@ THREE = ','.join((FUNCTION, THIRD, PEER))
 class ProfileTests(unittest.TestCase):
     def required(self, *extra):
         return ['--prefix', 'toolchain', '--data-dir', 'corpus', '--emu', 'gsim',
-                '--reference', 'nemu.so', '--dramsim3-ini', 'dram.ini',
+                '--reference', 'nemu.so',
                 '--output', '20261205-000000-paired', *extra]
 
     def test_jobs_default_for_paired_measurement(self):
@@ -33,14 +33,6 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(pipeline.parse_args(required).jobs, 64)
         self.assertEqual(pipeline.parse_args(required).timeout, '24h')
         self.assertEqual(pipeline.parse_args([*required, '--jobs', '96']).jobs, 96)
-
-    def test_dramsim3_config_is_optional_with_repo_default(self):
-        # 省略 --dramsim3-ini 时解析结果留空，由 main 填入随仓库分发的 DDR4 配置。
-        argv = self.required('--functions', FUNCTION)
-        index = argv.index('--dramsim3-ini')
-        del argv[index:index + 2]
-        self.assertIsNone(pipeline.parse_args(argv).dramsim3_ini)
-        self.assertTrue(pipeline.DEFAULT_DRAM_INI.is_file())
 
     def test_functions_are_required_and_selected_explicitly(self):
         # 用户要求：两入口的 --functions 都必填，省略在参数解析期失败，
@@ -102,7 +94,7 @@ class ProfileTests(unittest.TestCase):
 class ConcurrencyTests(unittest.TestCase):
     def run_batch(self, jobs, units, worker):
         required = ['--prefix', 'toolchain', '--data-dir', 'corpus', '--emu', 'gsim',
-                    '--reference', 'nemu.so', '--dramsim3-ini', 'dram.ini']
+                    '--reference', 'nemu.so']
         with tempfile.TemporaryDirectory() as temp:
             out = Path(temp) / '20200101-000000-paired-test'
             stdout = io.StringIO()

@@ -34,7 +34,7 @@ LTO_BUNDLE_ARTIFACT = "consumer_lto_bundle"
 LTO_PASS = re.compile(r"^AUTOVEC_PASS family=(\w+) tested=(\d+) max_ulp=(\d+) limit=(\d+)$", re.M)
 FORMATS = {"cases.csv": CASES, "coverage.csv": COVERAGE, "runs.csv": RUNS, "measurements.csv": MEASUREMENTS, "claims.csv": CLAIMS}
 IMPORT_KINDS = ("libmvec-samples", "newmath-coverage")
-ENV_KEYS = {"simulator_family", "simulator_sha256", "reference_sha256", "dram_sha256", "isa", "vlen", "toolchain_sha256", "harness_sha256", "input_sha256", "flags", "window"}
+ENV_KEYS = {"simulator_family", "simulator_sha256", "reference_sha256", "isa", "vlen", "toolchain_sha256", "harness_sha256", "input_sha256", "flags", "window"}
 STATUSES = {"pass", "fail", "skip", "not_run", "not_applicable"}
 TEMP_REF = re.compile(r"(?:^|[/\\\s(<`])(tmp|log|runs)(?:[/\\])", re.I)
 

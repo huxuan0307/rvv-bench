@@ -49,7 +49,7 @@ python3 -B single/libmvec/script/run.py nemu \
 python3 -B single/libmvec/script/collect.py --run "$OUT/nemu" --require-complete
 ```
 
-NEMU 通过后才考虑非 static gsim；gsim 必须显式给 `--emu`、`--reference` 和 `--dramsim3-ini`，并另建日期运行
+NEMU 通过后才考虑非 static gsim；gsim 必须显式给 `--emu`、`--reference`，并另建日期运行
 目录。构建、运行、采集和报告使用的工具/库/输入身份以 manifest 与运行元数据为准，不以文件名代替身份。
 
 ## 目录概览

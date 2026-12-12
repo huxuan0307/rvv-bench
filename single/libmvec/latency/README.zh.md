@@ -41,7 +41,7 @@ python3 -B "$S/build_latency.py" --prefix "$PREFIX" \
 
 python3 -B "$S/run_latency.py" --bin "$SCALAR_OUT/latency-scalar-baseline.bin" \
   --output "$RUN" --kind gsim --emu "$EMU" --reference "$REF" \
-  --dramsim3-ini "$DRAM_INI" --timeout 24h
+  --timeout 24h
 
 python3 -B "$S/latency_parse.py" --run "$RUN" --output-dir "$ANALYSIS"
 ```
@@ -68,7 +68,7 @@ P,<index>,<l|t>,<N>,<B>,<K>,<S>,<round>,<calls>,<cycles>,<R>
 
 ```sh
 python3 -B "$S/run_paired.py" --manifest "$PAIRED_OUT/manifest.json" \
-  --kind gsim --emu "$EMU" --reference "$REF" --dramsim3-ini "$DRAM_INI" \
+  --kind gsim --emu "$EMU" --reference "$REF" \
   --output "$RUN" --seed 123456789 --timeout 2h
 python3 -B "$S/paired_parse.py" --run "$RUN" --out "$ANALYSIS"
 ```
@@ -85,7 +85,7 @@ python3 -B "$S/paired_parse.py" --run "$RUN" --out "$ANALYSIS"
 ```sh
 python3 -B "$S/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
-  --dramsim3-ini "$DRAM_INI" --functions logf \
+  --functions logf \
   --probes m1_scalable_unmasked --math-archive "$ARCHIVE" --candidate-id "$CANDIDATE" \
   --profile fast --output "$OUT"
 ```

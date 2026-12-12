@@ -100,12 +100,12 @@ KV v1（历史）：每行一个 `LIBMVEC_*` tag 与空格分隔 `key=value`：
 python3 -B single/libmvec/script/run.py nemu --manifest <build>/manifest.json \
   --nemu <riscv64-nemu-interpreter> --output <new-timestamped-run-dir>
 python3 -B single/libmvec/script/run.py gsim --manifest <build>/manifest.json \
-  --emu <non-static-gsim> --reference <refmodel> --dramsim3-ini <ini> \
+  --emu <non-static-gsim> --reference <refmodel> \
   --output <new-timestamped-run-dir>
 ```
 
-- `nemu` 只做功能预检；`gsim` 用于性能。gsim 必须显式给 `--emu`（**非 static**）、`--reference`、
-  `--dramsim3-ini`，不做隐式版本猜测。
+- `nemu` 只做功能预检；`gsim` 用于性能。gsim 必须显式给 `--emu`（**非 static**）、`--reference`，
+  不做隐式版本猜测。
 - direct GSIM 默认单 case 超时 `24h`；只有明确授权不限时才传 `--timeout none`，仍可响应取消并回收进程组。`--jobs 2 --no-smoke` 可让两个已预审 case 同时启动；`--no-smoke` 只跳过初始串行预检，不跳过完成后的严格采集。
 - `--backend run-emu` 通过外部 `run_emu.sh` 调度时必须显式给 `--runner`；直接后端最多 4 并发，
   外部后端 1–32。
@@ -145,7 +145,7 @@ python3 -B single/libmvec/script/perf_compare.py --function log --n 128 --k 1 4 
 
 ```sh
 python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
-  --case sin,exp --emu "$EMU" --reference "$REF" --dramsim3-ini "$DRAM_INI" \
+  --case sin,exp --emu "$EMU" --reference "$REF" \
   --profile fast --jobs 10 --output "$OUT" --pair-check --timeout 24h
 ```
 

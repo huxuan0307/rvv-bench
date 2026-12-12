@@ -9,7 +9,7 @@
 |---|---|---|
 | 构建安装版 libmvec 吞吐镜像 | [script/build.py](script/build.py) | `--prefix`、`--data-dir`、`--case`、`--profile`、`--output`；冻结测试源码、oracle、ELF/BIN 与 manifest；不运行测试 |
 | 构建 f32 候选归档 | [script/migration/build_candidate_archive.py](script/migration/build_candidate_archive.py) | `--variant <来源>`、`--source single/libmvec/algo-migration`、`--functions cosf\|logf`（`expf` 前置接口同样支持）、`--lmuls 1,2,4,8`、`--gcc`、`--output`；函数优先布局，`common/<来源>/*.c` 自动编成 support 对象；产出 `libmvec-<来源>.a` 与 `manifest.json`，只编译不运行 |
-| NEMU 功能预检 / gsim 周期测量 | [script/run.py](script/run.py) | `nemu`/`gsim` 子命令、`--manifest`、`--output`；gsim 会启动仿真，须显式 `--emu`、`--reference`、`--dramsim3-ini` |
+| NEMU 功能预检 / gsim 周期测量 | [script/run.py](script/run.py) | `nemu`/`gsim` 子命令、`--manifest`、`--output`；gsim 会启动仿真，须显式 `--emu`、`--reference` |
 | 严格采集与审计 | [script/collect.py](script/collect.py) | `--run`、`--require-complete`；写 `reports/samples.csv`、`groups.csv`、`results.csv` 等；不启动仿真 |
 | 已验收吞吐 CSV 比较 | [script/perf_compare.py](script/perf_compare.py) | 同标签/九模式/十轮 steady；v3 软件门槛、v2 历史口径；单次比较不替代独立复跑 |
 | 短 trace 构建与运行 | [script/build_trace.py](script/build_trace.py)、[script/run_trace_nemu.py](script/run_trace_nemu.py)、[script/run_trace_verilator.py](script/run_trace_verilator.py) | 复用基准内核和数学库；Verilator 命令会启动仿真，须获授权 |

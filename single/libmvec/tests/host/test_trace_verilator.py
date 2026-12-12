@@ -25,7 +25,7 @@ class TraceRunnerTests(unittest.TestCase):
 
     def test_command_and_output_guard(self):
         case=Path('/tmp/runs/20261114-170000-x/a')
-        cmd=trace.case_command('/emu','/ref','/dram.ini',case,case/'x.bin',case/'trace.fst',123)
+        cmd=trace.case_command('/emu','/ref',case/'x.bin',case/'trace.fst',123)
         self.assertEqual(cmd[-6:],['-b','0','-e','30000','-C','100000'])
         self.assertIn('--diff=/ref',cmd); self.assertIn('--seed=123',cmd)
         self.assertIn('--wave-path='+str(case/'trace.fst'),cmd)

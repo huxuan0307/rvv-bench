@@ -116,10 +116,10 @@ G4 的性能测量有两种档位，共用同一套协议、窗口门限和统�
 ```bash
 python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
-  --dramsim3-ini "$DRAM_INI" --functions sin,exp \
+  --functions sin,exp \
   --probes m1_scalable_unmasked,m1_auto --jobs 4 --output "$OUT" --pair-check
 python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$FROZEN" \
-  --case sin,exp --emu "$EMU" --reference "$REF" --dramsim3-ini "$DRAM_INI" \
+  --case sin,exp --emu "$EMU" --reference "$REF" \
   --jobs 20 --r-cache "$TASK/data/r-cache.json" --output "$OUT"
 ```
 

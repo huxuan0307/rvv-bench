@@ -6,13 +6,13 @@ Examples (from the repository root)::
   python3 single/libmvec/script/run.py nemu --manifest "$MANIFEST" \\
       --nemu "$NEMU" --output "$NEMU_RUN"
   python3 single/libmvec/script/run.py gsim --manifest "$MANIFEST" \\
-      --emu "$EMU" --reference "$REF" --dramsim3-ini "$DRAM_INI" \\
+      --emu "$EMU" --reference "$REF" \\
       --output "$GSIM_RUN" --case perf-log
 
 ``run.py`` never writes into an existing output directory.  Every input BIN is
 copied to ``staging/`` and its SHA256 is checked against the manifest before and
 after the copy.  gsim supports direct execution or an optional run_emu.sh backend in
-a per-case working directory with a per-case DRAMSim3 output directory.  NEMU
+a per-case working directory.  NEMU
 runs in batch mode with the requested instruction budget.  A per-case timeout or
 SIGINT/SIGTERM interrupts the whole process group and records ``aborted``.
 
@@ -73,7 +73,6 @@ def build_parser():
     gsim.add_argument('--runner', type=Path, help='explicit run_emu.sh when --backend run-emu')
     gsim.add_argument('--emu', type=Path, required=True, help='explicit non-static gsim')
     gsim.add_argument('--reference', type=Path, required=True, help='explicit differential reference')
-    gsim.add_argument('--dramsim3-ini', type=Path, required=True)
     gsim.add_argument('--seed', type=int, default=DEFAULT_SEED)
     gsim.add_argument('--no-smoke', action='store_true',
                       help='skip the initial serial smoke launch')
@@ -149,22 +148,13 @@ def prepare(args):
 
     tools = {}
     seed = None
-    dram = None
     if args.mode == 'gsim':
         emu = args.emu.expanduser().resolve()
         if 'static' in emu.name.lower():
             raise common.ManifestError(f'gsim must be a non-static build: {emu}')
         reference = args.reference.expanduser().resolve()
-        dram_source = args.dramsim3_ini.expanduser()
-        if not dram_source.is_file():
-            raise common.ManifestError(f'DRAMSim3 Ini is missing: {dram_source}')
         tools['gsim'] = common.tool_identity(emu, kind='gsim')
         tools['reference'] = common.tool_identity(reference, kind='reference')
-        dram = common.identity(dram_source)
-        if not Path(dram['realpath']).is_file():
-            raise common.ManifestError(
-                f'DRAMSim3 Ini realpath is missing: {dram["realpath"]}')
-        tools['dram_config'] = dram
         seed = args.seed
         if getattr(args, 'backend', 'direct') == 'run-emu':
             runner = args.runner.expanduser().resolve()
@@ -192,22 +182,17 @@ def prepare(args):
         work = case_dir / 'work'
         work.mkdir(parents=True)
         if args.mode == 'gsim':
-            dram_outdir = case_dir / 'dram'
-            dram_outdir.mkdir()
             command = common.gsim_command(
                 tools['gsim']['realpath'], tools['reference']['realpath'],
-                case['staged_bin'], tools['dram_config']['realpath'],
-                str(dram_outdir), seed)
-            dram_value = str(dram_outdir)
+                case['staged_bin'], seed)
         else:
             command = common.nemu_command(
                 tools['nemu']['realpath'], case['staged_bin'], args.max_instr)
-            dram_value = None
         cases.append({
             'name': case['name'], 'suite': case['suite'],
             'sha256': case['sha256'], 'staged_bin': case['staged_bin'],
             'staged_sha256': case['staged_sha256'],
-            'workdir': str(work), 'dram_outdir': dram_value,
+            'workdir': str(work),
             'stdout': str(case_dir / 'stdout.log'),
             'stderr': str(case_dir / 'stderr.log'),
             'result': str(case_dir / 'result.json'),
@@ -245,7 +230,6 @@ def prepare(args):
             'smoke_gate': 'strict-collector' if args.mode == 'gsim' and not args.no_smoke and getattr(args, 'backend', 'direct') == 'direct' else None,
             'diff': args.mode == 'gsim',
             'per_case_cwd': True,
-            'per_case_dram_outdir': args.mode == 'gsim',
         },
         'cases': cases,
     }

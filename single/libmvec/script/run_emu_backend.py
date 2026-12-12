@@ -85,14 +85,14 @@ def proxy_main(run, argv):
     try:
         expected = common.gsim_command(metadata['tools']['gsim']['realpath'],
             metadata['tools']['reference']['realpath'], case['staged_bin'],
-            metadata['tools']['dram_config']['realpath'], case['dram_outdir'], metadata['policy']['seed'])
+            metadata['policy']['seed'])
         if argv[1] != metadata['tools']['reference']['realpath']:
             raise ValueError('proxy differential reference differs from metadata')
         if expected != case['command']:
             raise ValueError('proxy actual command differs from canonical gsim command')
         if common.sha256(case['staged_bin']) != case['sha256']:
             raise ValueError('proxy staged BIN identity changed')
-        for key in ('gsim', 'reference', 'dram_config'):
+        for key in ('gsim', 'reference'):
             tool = metadata['tools'][key]
             if common.sha256(tool['realpath']) != tool['sha256']:
                 raise ValueError('proxy tool/config identity changed: ' + key)

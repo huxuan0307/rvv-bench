@@ -31,7 +31,7 @@ FATAL = re.compile(
     r'\b(?:LAT_ERROR|PAIR_ERROR|panic|core dumped)\b|\bcause[ \t]*=[ \t]*[0-9]|'
     r'\b(?:diff[-_ ]?test|ref(?:erence)? model)\b[^\r\n]*(?:mismatch|divergence|failed)',
     re.I)
-RUNTIME_FILES = {'image': 'image.bin', 'reference': 'reference.so', 'dram': 'dram.ini',
+RUNTIME_FILES = {'image': 'image.bin', 'reference': 'reference.so',
                  'stdout': 'stdout.log', 'stderr': 'stderr.log'}
 
 
@@ -59,7 +59,6 @@ def rtl_arguments(parser):
     parser.add_argument('--kind', required=True, choices=('gsim', 'verilator'))
     parser.add_argument('--emu', required=True, type=Path, help='显式指定动态链接的 RTL 模拟器')
     parser.add_argument('--reference', required=True, type=Path, help='DiffTest 参考共享库')
-    parser.add_argument('--dramsim3-ini', required=True, type=Path, help='DRAMSim3 配置')
     parser.add_argument('--seed', type=int, default=123456789)
     parser.add_argument('--timeout', default='2h', help='整体运行时限，如 120s 或 2h')
 
@@ -76,14 +75,12 @@ def launch_rtl(args, image, expected, *, build=None):
     integer(args.seed, 'seed')
     timeout = common.parse_duration(args.timeout)
     require(math.isfinite(timeout), 'timeout 必须有限')
-    emu, ref, dram = (p.expanduser().resolve(strict=True)
-                      for p in (args.emu, args.reference, args.dramsim3_ini))
+    emu, ref = (p.expanduser().resolve(strict=True)
+                for p in (args.emu, args.reference))
     # gsim 和 Verilator 都使用同一直接执行命令和动态 ELF 约束。
     emulator = common.tool_identity(emu, kind='gsim')
     reference = common.tool_identity(ref, kind='reference')
-    require(dram.is_file(), 'DRAM 配置必须是普通文件')
-    files = {'image': expected['sha256'], 'reference': reference['sha256'],
-             'dram': common.sha256(dram)}
+    files = {'image': expected['sha256'], 'reference': reference['sha256']}
     file_matches(image, expected, 'BIN')
     run = new_output(args.output, runtime=True)
     if build is not None:
@@ -94,16 +91,14 @@ def launch_rtl(args, image, expected, *, build=None):
         corpus.mkdir()
         for name, info in headers.items():
             stage(Path(info['snapshot']), corpus / name, info)
-    for name, source in [('image', image), ('reference', ref), ('dram', dram)]:
+    for name, source in [('image', image), ('reference', ref)]:
         stage(source, run / RUNTIME_FILES[name], {'sha256': files[name]})
     common.shared_object_info(run / 'reference.so')
     common.validate_reference(run / 'reference.so')
     file_matches(emu, emulator, '模拟器')
-    work, dram_out = run / 'work', run / 'dram'
+    work = run / 'work'
     work.mkdir()
-    dram_out.mkdir()
-    command = common.gsim_command(emu, run / 'reference.so', run / 'image.bin', run / 'dram.ini',
-                                  dram_out, args.seed)
+    command = common.gsim_command(emu, run / 'reference.so', run / 'image.bin', args.seed)
     receipt = {'schema_version': 1, 'suite': 'libmvec-paired' if build else 'libmvec-lat',
                'launch_id': str(uuid.uuid4()), 'kind': args.kind, 'seed': args.seed,
                'timeout_seconds': timeout, 'command': command, 'cwd': str(work),
@@ -128,7 +123,7 @@ def launch_rtl(args, image, expected, *, build=None):
         files[name] = common.sha256(run / RUNTIME_FILES[name])
     # 哈希在调用前后都检查；异常保留状态，不写成功标记。
     file_matches(emu, emulator, '模拟器')
-    for name in ('image', 'reference', 'dram'):
+    for name in ('image', 'reference'):
         file_matches(run / RUNTIME_FILES[name], {'sha256': files[name]}, name)
     receipt.update(state='terminated', finished_at=common.utc_now(), result=result)
     common.write_json(run / 'execution.json', receipt)
@@ -166,8 +161,8 @@ def audit_rtl(run, suite, *, bin_sha=None):
         common.shared_object_info(reference)
         common.validate_reference(reference)
         require(receipt['command'] == common.gsim_command(
-            emu, reference, run / 'image.bin', run / 'dram.ini', run / 'dram',
-            integer(receipt['seed'], 'seed')) and receipt['cwd'] == str(run / 'work'),
+            emu, reference, run / 'image.bin', integer(receipt['seed'], 'seed'))
+            and receipt['cwd'] == str(run / 'work'),
             '命令未绑定该模拟器、DiffTest 参考、配置和镜像')
     except (KeyError, TypeError, AttributeError) as exc:
         raise ProtocolError(f'运行回执字段缺失或无效：{exc}') from exc
@@ -290,12 +285,12 @@ def report(output, plan, points, warns, checks, receipt):
         writer = csv.writer(a)
         writer.writerow(('launch_id', 'kind', 'status', 'checks', 'windows', 'scope',
                          'manifest_sha256', 'image_sha256', 'emulator_sha256',
-                         'reference_sha256', 'dram_sha256', 'seed'))
+                         'reference_sha256', 'seed'))
         files = receipt['files']
         writer.writerow((receipt['launch_id'], receipt['kind'], 'complete', checks,
                          sum(len(p.cycles) for p in points.values()), 'single-launch',
                          files['manifest'], files['image'], receipt['emulator']['sha256'],
-                         files['reference'], files['dram'], receipt['seed']))
+                         files['reference'], receipt['seed']))
 
 
 def main(argv=None):

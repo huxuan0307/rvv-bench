@@ -263,11 +263,10 @@ class ProtocolTests(unittest.TestCase):
         doc.write_text(json.dumps(self.manifest))
         emu = self.root / 'host-emulator-fixture'
         ref = self.root / 'host-reference-fixture'
-        ini = self.root / 'dram-config'
-        for p in (emu, ref, ini):
+        for p in (emu, ref):
             p.write_text(p.name + '\n')
         args = SimpleNamespace(seed=123456789, timeout='1s', kind='gsim', emu=emu, reference=ref,
-                               dramsim3_ini=ini, output=self.root / (self.root.name + '-run'))
+                               output=self.root / (self.root.name + '-run'))
 
         def launch(command, cwd, stdout, stderr, timeout, registry):
             self.assertEqual(command[1:3], ['--diff', str(args.output / 'reference.so')])

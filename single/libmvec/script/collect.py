@@ -409,8 +409,7 @@ def verify_command(meta_case, metadata):
     if metadata['mode'] == 'gsim':
         expected = common.gsim_command(
             tools['gsim']['realpath'], tools['reference']['realpath'],
-            meta_case['staged_bin'], tools['dram_config']['realpath'],
-            meta_case['dram_outdir'], metadata['policy']['seed'])
+            meta_case['staged_bin'], metadata['policy']['seed'])
         if command != expected:
             issues.append('recorded gsim command is not the expected exact command')
         if '--no-diff' in command:
@@ -462,8 +461,7 @@ def audit_case(manifest_case, meta_case, metadata, run, runner_state):
            'staged_sha256': meta_case['staged_sha256'],
            'manifest_sha256': manifest_case['sha256'],
            'stdout': meta_case['stdout'], 'stderr': meta_case['stderr'],
-           'result': meta_case['result'],
-           'dram_outdir': meta_case.get('dram_outdir')}
+           'result': meta_case['result']}
 
     staged = Path(meta_case['staged_bin'])
     if not staged.is_file():
@@ -478,9 +476,6 @@ def audit_case(manifest_case, meta_case, metadata, run, runner_state):
         reasons.append('staged BIN is outside the run staging directory')
     if not Path(meta_case['workdir']).is_dir():
         reasons.append('per-case working directory is missing')
-    if metadata['mode'] == 'gsim':
-        if not Path(meta_case['dram_outdir']).is_dir():
-            reasons.append('per-case DRAM output directory is missing')
     reasons.extend(verify_command(meta_case, metadata))
 
     # 在任何终态提前返回前读取日志：运行中、被杀或缺result也能回收完整行。
@@ -703,15 +698,11 @@ def audit_run(run, metadata, manifest):
     if not isinstance(tools, dict):
         raise ValueError('run-metadata.json tools must be an object')
     if metadata['mode'] == 'gsim':
-        for kind in ('gsim', 'reference', 'dram_config'):
+        for kind in ('gsim', 'reference'):
             if kind not in tools:
                 issues.append(f'tools.{kind} is missing')
             else:
                 _validate_tool(tools[kind], kind, issues)
-        if 'dram_config' in tools and isinstance(tools['dram_config'], dict):
-            if tools['dram_config'].get('realpath') != str(
-                    Path(tools['dram_config'].get('path', '')).resolve()):
-                issues.append('DRAM config realpath was not recorded consistently')
     else:
         if 'nemu' not in tools:
             issues.append('tools.nemu is missing')
@@ -741,8 +732,6 @@ def audit_run(run, metadata, manifest):
     if metadata['mode'] == 'gsim':
         if policy.get('seed') != 123456789:
             issues.append(f'policy.seed is {policy.get("seed")}, expected 123456789')
-        if not policy.get('per_case_dram_outdir'):
-            issues.append('policy.per_case_dram_outdir is not recorded')
         if not policy.get('diff'):
             issues.append('policy.diff is not enabled')
     else:
@@ -772,7 +761,6 @@ def audit_run(run, metadata, manifest):
         if selection.get('manifest_cases') != len(manifest['cases']):
             issues.append('selection.manifest_cases does not match the manifest snapshot')
 
-    dram_dirs = []
     work_dirs = []
     manifest_by_name = {case['name']: case for case in manifest['cases']}
     for meta_case in metadata['cases']:
@@ -784,11 +772,7 @@ def audit_run(run, metadata, manifest):
             issues.append(f'{manifest_case["name"]}: metadata sha256 differs from snapshot')
         if meta_case['suite'] != manifest_case['suite']:
             issues.append(f'{manifest_case["name"]}: suite differs from snapshot')
-        if meta_case.get('dram_outdir'):
-            dram_dirs.append(meta_case['dram_outdir'])
         work_dirs.append(meta_case['workdir'])
-    if len(dram_dirs) != len(set(dram_dirs)):
-        issues.append('DRAM output directories are not unique per case')
     if len(work_dirs) != len(set(work_dirs)):
         issues.append('per-case working directories are not unique')
     return issues
@@ -861,10 +845,6 @@ def load_run(run):
             path = Path(meta_case.get(key, '')).resolve()
             if path.parent != case_root:
                 raise ValueError(f'{name}: {key} is not directly under the case directory')
-        if metadata['mode'] == 'gsim':
-            dram = Path(meta_case.get('dram_outdir', '')).resolve()
-            if dram.parent != case_root or dram.name != 'dram':
-                raise ValueError(f'{name}: DRAM outdir is not run/cases/{name}/dram')
     return run, metadata, manifest
 
 
@@ -940,15 +920,6 @@ def collect(run):
     else:
         state = 'passed' if all_passed else 'failed'
 
-    dram = metadata['tools'].get('dram_config') if metadata['mode'] == 'gsim' else None
-    dram_report = {'recorded': dram, 'current': None, 'verified': None}
-    if isinstance(dram, dict):
-        current = _current_identity(dram.get('path', ''))
-        dram_report['current'] = current
-        dram_report['verified'] = bool(
-            current and current['sha256'] == dram.get('sha256') and
-            current['realpath'] == dram.get('realpath'))
-
     document = {
         'schema_version': common.SCHEMA_VERSION,
         'suite': common.SUITE_NAME,
@@ -981,7 +952,6 @@ def collect(run):
         },
         'manifest': metadata['manifest'],
         'tools': metadata['tools'],
-        'dram_config': dram_report,
         'cases': cases,
     }
     save_reports(run, document)
@@ -1054,7 +1024,7 @@ def save_reports(run, document):
         'core_good_trap', 'any_good_trap', 'ref_only_trap',
         'guest_instructions', 'returncode', 'timed_out', 'aborted',
         'launch_error', 'staged_sha256', 'manifest_sha256', 'result_state',
-        'stdout', 'stderr', 'result', 'dram_outdir', 'reasons']
+        'stdout', 'stderr', 'result', 'reasons']
     rows = []
     for case in document['cases']:
         row = dict(case)
@@ -1115,8 +1085,6 @@ def save_reports(run, document):
     _write_csv(_report_path(reports, 'recovered-samples.csv'), RECOVERED_FIELDS,
                recovered['records'])
     common.write_json(_report_path(reports, 'recovery.json'), recovered)
-    common.write_json(_report_path(reports, 'dram-config.json'),
-                      document['dram_config'])
     common.write_json(_report_path(reports, 'results.json'), document)
     common.write_text(_report_path(reports, 'summary.md'), summary_markdown(document))
 
@@ -1144,17 +1112,12 @@ def summary_markdown(document):
         lines += ['> 仅为进度报告。运行器尚未结束；收集器退出0不表示全部测试通过。', '']
     elif document['state'] != 'passed':
         lines += ['> 最终审计未通过。不能将进程rc0或仅refmodel的GOOD TRAP当作成功。', '']
-    lines += ['## 工具与 DRAM 配置', '']
+    lines += ['## 工具', '']
     for kind in ('gsim', 'nemu', 'reference'):
         identity = document['tools'].get(kind)
         if isinstance(identity, dict):
             lines.append(f"- {kind}: `{identity.get('path')}` -> `{identity.get('realpath')}`")
             lines.append(f"  sha256 `{identity.get('sha256')}`")
-    dram = document['dram_config']
-    if isinstance(dram.get('recorded'), dict):
-        recorded = dram['recorded']
-        lines += [f"- DRAM 配置：`{recorded.get('path')}` -> `{recorded.get('realpath')}`",
-                  f"  sha256 `{recorded.get('sha256')}`；当前身份核验：{dram.get('verified')}"]
     lines += ['', '## 用例', '',
               '| 用例 | 套件 | 状态 | 检查数 | 样本数 | 控制数 | RTL trap | rc | 原因 |',
               '|---|---|---:|---:|---:|---:|---|---:|---|']

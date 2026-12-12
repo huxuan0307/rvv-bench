@@ -50,7 +50,7 @@ CLI 检查组合全集、off/on 唯一性、配对源码/批数/比较数、单�
 schema_version,run_id,role,pair_id,status,returncode,completion,checks,failures,identity_id,tool_id,binary_id,library_id,link_id,source_sha256,evidence_id
 ```
 
-`role` 为 baseline、candidate 或 validation；性能比较的同一 `pair_id` 应各有一个基线和候选。`status=pass`、零返回码、`completion=complete`、正数 checks 和零 failures 是接受条件而非完整语义证明。`identity_id` 指向已登记的环境键值 CSV；`tool_id` 与 `evidence_id` 指向已登记工具和原始运行证据；`binary_id`、`library_id`、`link_id` 分别指向每次运行的二进制、所用库及链接/加载证据登记项，A/B 对象可以不同；`source_sha256` 必须对应原始运行证据 hash。环境必须登记 simulator_family、simulator_sha256、reference_sha256、dram_sha256、isa、vlen、toolchain_sha256、harness_sha256、input_sha256、flags、window。还须独立确认实际链接库、配置和证据范围；共用身份标签不能代替真实相同环境。
+`role` 为 baseline、candidate 或 validation；性能比较的同一 `pair_id` 应各有一个基线和候选。`status=pass`、零返回码、`completion=complete`、正数 checks 和零 failures 是接受条件而非完整语义证明。`identity_id` 指向已登记的环境键值 CSV；`tool_id` 与 `evidence_id` 指向已登记工具和原始运行证据；`binary_id`、`library_id`、`link_id` 分别指向每次运行的二进制、所用库及链接/加载证据登记项，A/B 对象可以不同；`source_sha256` 必须对应原始运行证据 hash。环境必须登记 simulator_family、simulator_sha256、reference_sha256、isa、vlen、toolchain_sha256、harness_sha256、input_sha256、flags、window。还须独立确认实际链接库、配置和证据范围；共用身份标签不能代替真实相同环境。
 
 ## measurements.csv：原始窗口
 

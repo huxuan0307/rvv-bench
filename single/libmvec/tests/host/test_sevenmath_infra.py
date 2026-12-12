@@ -127,7 +127,7 @@ class InfraTests(unittest.TestCase):
     def test_direct_gsim_timeout_can_be_explicitly_disabled(self):
         parser = run.build_parser()
         base = ['--manifest', 'm', '--output', 'o']
-        gsim = ['gsim', *base, '--emu', 'e', '--reference', 'r', '--dramsim3-ini', 'd']
+        gsim = ['gsim', *base, '--emu', 'e', '--reference', 'r']
         default = run.validate_arguments(parser, parser.parse_args(gsim))
         self.assertEqual(default.timeout_seconds, 24 * 3600)
         direct = run.validate_arguments(parser, parser.parse_args(

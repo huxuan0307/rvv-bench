@@ -794,10 +794,9 @@ def stage_binaries(cases, run):
         case['staged_sha256'] = staged
 
 
-def gsim_command(emulator, reference, image, dram_ini, dram_outdir, seed):
+def gsim_command(emulator, reference, image, seed):
     # -i must be immediately followed by the image; no other options between.
     return [str(emulator), '--diff', str(reference), f'--seed={seed}',
-            f'--dramsim3-ini={dram_ini}', f'--dramsim3-outdir={dram_outdir}',
             '-i', str(image)]
 
 

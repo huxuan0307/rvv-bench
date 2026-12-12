@@ -19,7 +19,7 @@
 S=<rvv-bench>/single/libmvec/script; DATA=冻结输入目录; OUT=带日期时间的新目录
 python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
-  --dramsim3-ini "$DRAM_INI" --functions sin,exp \
+  --functions sin,exp \
   --probes m1_scalable_unmasked,m1_auto --profile fast --jobs 4 \
   --output "$OUT" --pair-check --timeout 2h
 ```
@@ -39,7 +39,7 @@ f32 家族走同一套 paired 协议，差别只在被登记的格子与 N：
 S=<rvv-bench>/single/libmvec/script; DATA=冻结输入目录; OUT=带日期时间的新目录
 python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
-  --dramsim3-ini "$DRAM_INI" --functions <fn> \
+  --functions <fn> \
   --probes m1_scalable_unmasked,m2_scalable_unmasked,m4_scalable_unmasked,m8_scalable_unmasked \
   --profile fast --lengths 512 --jobs 4 \
   --math-archive <四格候选归档> --candidate-id <候选标识> \
@@ -61,7 +61,7 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
 
 ```sh
 python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
-  --case sin,exp --emu "$EMU" --reference "$REF" --dramsim3-ini "$DRAM_INI" \
+  --case sin,exp --emu "$EMU" --reference "$REF" \
   --profile fast --jobs 10 --output "$OUT" --pair-check --timeout 24h
 ```
 

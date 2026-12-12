@@ -65,7 +65,6 @@ RUN="$E/runs/$(date +%Y%m%d-%H%M%S)-log-baseline-gsim"
   --manifest "$E/build/log-baseline-n16-nx-nolto/manifest.json" \
   --output "$RUN" --case perf-log --jobs 1 --timeout 48h \
   --emu /absolute/path/to/nonstatic-gsim --reference /absolute/path/to/refmodel.so \
-  --dramsim3-ini /absolute/path/to/XiangShan.ini \
   >gsim.stdout.log 2>gsim.stderr.log)
 (cd "$DRIVER" && python3 -B "$SRC/script/collect.py" --run "$RUN" --require-complete \
   >gsim-collect.stdout.log 2>gsim-collect.stderr.log)
@@ -101,7 +100,7 @@ TRACE_BATCH="$E/runs/$(date +%Y%m%d-%H%M%S)-log-trace-verilator"
   --trace "cold=$E/build/log-cold-trace-nx-nolto/trace-manifest.json" \
   --trace "lifetime=$E/build/log-lifetime-trace-nx-nolto/trace-manifest.json" \
   --emu /absolute/path/to/emu-verilator --reference /absolute/path/to/refmodel.so \
-  --dramsim3-ini /absolute/path/to/XiangShan.ini --output "$TRACE_BATCH" \
+  --output "$TRACE_BATCH" \
   --seed 123456789 --jobs 3 --timeout 48h \
   >verilator.stdout.log 2>verilator.stderr.log)
 ```

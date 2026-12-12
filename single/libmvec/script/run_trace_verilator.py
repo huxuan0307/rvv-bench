@@ -65,9 +65,8 @@ def prepare_output(path):
     return out
 
 
-def case_command(emu,ref,dram,case,staged,fst,seed):
+def case_command(emu,ref,staged,fst,seed):
     return [str(emu),'-i',str(staged),'--diff='+str(ref),'--seed='+str(seed),
-            '--dramsim3-ini='+str(dram),'--dramsim3-outdir='+str(case/'dram'),
             '--dump-wave','--dump-commit-trace','--wave-path='+str(fst),
             '-b','0','-e','30000','-C','100000']
 
@@ -76,7 +75,7 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--trace',type=parse_label,action='append',required=True,metavar='LABEL=MANIFEST')
     p.add_argument('--emu',type=Path,required=True); p.add_argument('--reference',type=Path,required=True)
-    p.add_argument('--dramsim3-ini',type=Path,required=True); p.add_argument('--output',type=Path,required=True)
+    p.add_argument('--output',type=Path,required=True)
     p.add_argument('--seed',type=int,default=123456789); p.add_argument('--jobs',type=int,default=3)
     p.add_argument('--timeout',default='48h',help='per-case duration, e.g. 30m or 48h')
     a=p.parse_args(argv)
@@ -85,10 +84,9 @@ def main(argv=None):
     if len({x[0] for x in a.trace})!=len(a.trace): p.error('labels must be unique')
     try:
         timeout=common.parse_duration(a.timeout); out=prepare_output(a.output)
-        emu=a.emu.resolve(strict=True); ref=a.reference.resolve(strict=True); dram=a.dramsim3_ini.resolve(strict=True)
+        emu=a.emu.resolve(strict=True); ref=a.reference.resolve(strict=True)
         if 'verilator' not in emu.name.lower() or 'static' in emu.name.lower(): raise ValueError('emu must be a non-static verilator executable')
-        tools={'emu':common.tool_identity(emu,kind='gsim'),'reference':common.tool_identity(ref,kind='reference'),
-               'dram':common.identity(dram)}
+        tools={'emu':common.tool_identity(emu,kind='gsim'),'reference':common.tool_identity(ref,kind='reference')}
         entries=[]
         for label,mpath in a.trace:
             mpath=mpath.resolve(strict=True); mhash=sha(mpath); doc=json.loads(mpath.read_text())
@@ -107,14 +105,14 @@ def main(argv=None):
     cases=[]
     for entry in entries:
         case=out/(entry['label']+'-'+entry['mode']); case.mkdir()
-        work=case/'work'; work.mkdir(); (case/'dram').mkdir()
+        work=case/'work'; work.mkdir()
         staged=case/(entry['mode']+'.bin'); shutil.copyfile(entry['binary'],staged)
         before=sha(staged)
         if before!=entry['sha256'] or sha(entry['binary'])!=before or sha(entry['manifest'])!=entry['manifest_sha256']:
             raise RuntimeError('staging BIN or manifest identity mismatch')
         shutil.copyfile(entry['manifest'],case/'trace-manifest.json')
         if sha(case/'trace-manifest.json')!=entry['manifest_sha256']: raise RuntimeError('manifest snapshot changed')
-        fst=case/'trace.fst'; cmd=case_command(emu,ref,dram,case,staged,fst,a.seed)
+        fst=case/'trace.fst'; cmd=case_command(emu,ref,staged,fst,a.seed)
         (case/'command.txt').write_text('cwd='+shlex.quote(str(work))+'\n'+shlex.join(cmd)+'\n')
         cases.append(dict(**entry,case=case,work=work,staged=staged,before=before,fst=fst,command=cmd))
     registry=common.ProcessRegistry(); previous={}
