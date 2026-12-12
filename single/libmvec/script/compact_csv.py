@@ -68,6 +68,8 @@ def mode_table(profile, expected_modes=None):
     modes = MODES if expected_modes is None else tuple(expected_modes)
     if profile == 'grid' and len(modes) == 1 and modes[0] in MODES_AUTO_LMUL48:
         return modes, CALIBRATION_MODES, 'M,' + modes[0] + ',rdcycle,empty,copy'
+    if (profile in ('n16', 'full') and modes == ('scalar_strict',)):
+        return modes, CALIBRATION_MODES, 'M,scalar_strict,rdcycle,empty,copy'
     if modes not in MODE_TABLES:
         raise ValueError('expected.modes: unsupported mode table')
     return modes, CALIBRATION_MODES, MODE_TABLES[modes]
