@@ -1,7 +1,7 @@
 # libmvec 香山裸机吞吐测试协议
 
-本目录是已安装 libmvec 的香山裸机吞吐基准（full-development profile），不覆盖旧构建、不替代正确性/ABI
-验收。性能数据只来自非 static gsim 的目标端 `rdcycle`；NEMU 只做功能预检，其 cycle 不得当性能。
+本目录是香山裸机吞吐基准（full-development profile），支持安装版 libmvec、显式候选归档和无向量库的
+标量基线；不覆盖旧构建、不替代正确性/ABI 验收。性能数据只来自非 static gsim 的目标端 `rdcycle`；NEMU 只做功能预检，其 cycle 不得当性能。
 脚本入口在 `single/libmvec/script/`（build/run/collect/perf_compare），本目录只保留协议与 C 源码：
 `throughput/`（perf.c、kernel*.c/h）、`runtime/`（entry_rne.c、tls_anchor.c、tls-safe.ld）、
 `tests/abi/`（abi.c、abi-data.h）。历史 v2/kv1 日志只按采集时的协议核验，不套用下文的 v3 质量门槛；
@@ -23,10 +23,11 @@ python3 -B single/libmvec/script/build.py \
   `format-smoke`（仅 `--case log`，lengths=[16]、batches=[1]，只用于格式确认）、`full`
   （lengths=[16,128,1024]、batches=[1,4]，log/exp 追加 16）、`grid`（必须显式 `--lengths`/`--batches`）。
   长度与批量只允许在 grid 下显式给出。
-- `--math-archive <archive>`：显式替换静态向量库。给出时链接 `entry_rne.o`/`tls_anchor.o`，标量 libm、libc 和 libgcc 按绝对路径链接，不经可能引入安装版 libmvec 的 `-lm`。链接映射须出现显式归档成员，不得从安装库补入缺失符号。未给出时使用安装版 `libmvec.a`。
+- `--math-archive <archive>`：显式替换静态向量库。给出时链接 `entry_rne.o`/`tls_anchor.o`，标量 libm、libc 和 libgcc 按绝对路径链接，不经可能引入安装版 libmvec 的 `-lm`。链接映射须出现显式归档成员，不得从安装库补入缺失符号。未给出且不要求标量基线时使用安装版 `libmvec.a`。
+- `--scalar-baseline`：只构建 `scalar_strict` 单模式镜像，不要求向量 archive，也不要求安装版 `libmvec.a`；用于标量基线，不包含 `auto_*`/`direct_*`。
 - 其他：`--direct-interface {nx,array}`（默认 nx）、`--lto`、`--timing-repeat R`（1–64，窗口内内核重复
   次数，不是工作负载维度，K 仍是调用次数）。
-- 契约：安装库至少应有 36 个发布符号；显式候选只须满足所选用例使用的入口，不补齐未选择的函数。模式矩阵不使用 mask/fixed-VL 变体；有匹配接口时按函数追加 LMUL4/8。
+- 契约：安装库至少应有 36 个发布符号；显式候选只须满足所选用例使用的入口，不补齐未选择的函数。标量基线不需要向量库；模式矩阵不使用 mask/fixed-VL 变体；有匹配接口时按函数追加 LMUL4/8。
 - 准确性用例 `abi-public` 要求安装库/归档提供 `abi.c` 声明的全部入口（最少覆盖 36 个发布符号），
   逐符号记录 `abi_symbols` 并打印 `LIBMVEC_ABI`；`float3-unit` 只跑数组入口单元测试。
 

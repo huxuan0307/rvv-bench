@@ -22,12 +22,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'script'
 GCC = Path('/nfs/share/huxuan/compiler/riscv-gnu-toolchain-gcc16.1.0-kmhv3-ver1-9d5f6f5a4864'
            '/bin/riscv64-unknown-linux-gnu-gcc')
 TOOLS = GCC.parent if (GCC.parent / 'riscv64-unknown-linux-gnu-ar').is_file() else None
+STABLE_GCC = Path('/nfs/share/riscv-toolchain-gcc16.1.0-260715-nightly'
+                  '/bin/riscv64-unknown-linux-gnu-gcc')
+STABLE_PREFIX = STABLE_GCC.parents[1]
 
 
 def load(name, relative):
@@ -286,6 +290,35 @@ class SplitGateTests(unittest.TestCase):
             argv += ['--' + key.replace('_', '-'), value]
         return argv
 
+    def scalar_base(self, **extra):
+        argv = ['--prefix', str(self._prefix), '--output', 'out',
+                '--data-dir', '.', '--case', CANDIDATE, '--profile', 'grid',
+                '--lengths', '16', '--batches', '1', '--timing-repeat', '1',
+                '--lto', '--scalar-baseline']
+        for key, value in extra.items():
+            argv += ['--' + key.replace('_', '-'), value]
+        return argv
+
+    def test_scalar_baseline_rejects_math_archive(self):
+        argv = self.scalar_base(math_archive='/nonexistent/libmvec-candidate.a')
+        proc = self.run_build(*argv)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn('mutually exclusive', proc.stderr)
+
+    def test_scalar_baseline_rejects_split_modes(self):
+        argv = self.base()
+        argv.append('--scalar-baseline')
+        proc = self.run_build(*argv)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn('do not use --split-modes', proc.stderr)
+
+    def test_scalar_baseline_rejects_accuracy_cases(self):
+        argv = self.scalar_base()
+        argv[argv.index('--case') + 1] = 'abi-public'
+        proc = self.run_build(*argv)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn('measurement cases', proc.stderr)
+
     def test_math_archive_with_split_is_gated_by_symbols_not_names(self):
         # The split chain links a replacement archive for any registered
         # function.  With a nonexistent archive every --case must reach the
@@ -319,6 +352,47 @@ class SplitGateTests(unittest.TestCase):
         proc = self.run_build(*argv)
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn('frozen corpus functions, grid, LTO', proc.stderr)
+
+
+class ScalarBaselineBuildTests(unittest.TestCase):
+    """标量基线不依赖安装版 libmvec；构建器不能为基线保留向量库前置条件。"""
+
+    @unittest.skipUnless(
+        STABLE_GCC.is_file()
+        and not (STABLE_PREFIX / 'sysroot/usr/lib/libmvec.a').exists(),
+        '需要没有安装版 libmvec 的稳定工具链')
+    def test_scalar_baseline_builds_without_installed_libmvec(self):
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        with tempfile.TemporaryDirectory(prefix=stamp + '-scalar-baseline-') as tmp:
+            root = Path(tmp)
+            data = root / 'data'
+            data.mkdir()
+            values = ','.join('0x3f800000U' for _ in range(16))
+            (data / f'{CANDIDATE}.h').write_text(
+                '#include <stdint.h>\n'
+                '#define ORACLE_LIMIT 2\n'
+                '#define DATA_COUNT 16\n'
+                f'static const uint32_t input_bits[DATA_COUNT] = {{{values}}};\n'
+                f'static const uint32_t second_bits[DATA_COUNT] = {{{values}}};\n'
+                f'static const uint32_t reference_bits[DATA_COUNT] = {{{values}}};\n',
+                encoding='utf-8')
+            out = root / 'out'
+            proc = subprocess.run(
+                [sys.executable, '-B', str(SCRIPT / 'build.py'),
+                 '--prefix', str(STABLE_PREFIX), '--data-dir', str(data),
+                 '--output', str(out), '--case', CANDIDATE, '--profile', 'grid',
+                 '--lengths', '16', '--batches', '1', '--timing-repeat', '1',
+                 '--lto', '--scalar-baseline'],
+                cwd=tmp, capture_output=True, text=True,
+                env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            manifest = json.loads((out / 'manifest.json').read_text(encoding='utf-8'))
+            self.assertTrue(manifest['scalar_baseline'])
+            self.assertNotIn('libmvec.a', manifest['toolchain']['libraries'])
+            case = manifest['cases'][0]
+            self.assertEqual(case['expected']['modes'], ['scalar_strict'])
+            self.assertNotIn('vector_archive', case)
+            self.assertEqual(case['linked_mode_call_sites'], 1)
 
 
 class SingleModePlanTests(unittest.TestCase):

@@ -79,6 +79,8 @@ def main():
     parser.add_argument('--lengths',type=lambda s:grid_values(s,max_value=1024))
     parser.add_argument('--batches',type=lambda s:grid_values(s,max_value=1000000))
     parser.add_argument('--math-archive',type=Path,help='explicit replacement math archive; retain installed scalar libm')
+    parser.add_argument('--scalar-baseline',action='store_true',
+                        help='build only scalar_strict; no vector math archive or installed libmvec is required')
     parser.add_argument('--lto',action='store_true',help='enable LTO in benchmark translation units and final link')
     parser.add_argument('--direct-interface',choices=['nx','array'],default='nx',
                         help='direct kernels call Nx vector ABI (default) or array ABI')
@@ -96,6 +98,13 @@ def main():
     a=parser.parse_args(); prefix=a.prefix.resolve(); data_dir=a.data_dir.resolve()
     if not prefix.is_dir() or not data_dir.is_dir(): parser.error('prefix and data-dir must be directories')
     if a.modes and not a.split_modes: parser.error('--modes requires --split-modes')
+    if a.scalar_baseline:
+        if a.math_archive: parser.error('--scalar-baseline and --math-archive are mutually exclusive')
+        if a.split_modes: parser.error('--scalar-baseline builds one scalar image per case; do not use --split-modes')
+        if a.modes: parser.error('--scalar-baseline does not take --modes')
+        if a.direct_interface!='nx': parser.error('--scalar-baseline only supports the Nx interface')
+        if set(a.case)&{'abi-public','float3-unit'}:
+            parser.error('--scalar-baseline only supports measurement cases')
     if a.split_modes and (set(a.case)-set(FUNCS) or a.profile!='grid' or not a.lto or a.direct_interface!='nx'):
         parser.error('--split-modes requires frozen corpus functions, grid, LTO and the Nx ABI')
     # --math-archive + --split-modes builds one image per (candidate, cell).
@@ -144,7 +153,19 @@ def main():
     if not prefix_sysroot.is_dir():
         print('NOTE: compiler sysroot is '+str(sysroot)+' (prefix has none)',file=sys.stderr)
     elif sysroot!=prefix_sysroot.resolve(): raise RuntimeError('compiler/sysroot mismatch')
-    libs={n:Path(run([cc,*target,'-print-file-name='+n],'path-'+n).strip()).resolve() for n in ('libmvec.a','libm.a','libm-2.44.a','libc.a','libgcc.a')}
+    # The installed vector library is optional: a scalar baseline needs no
+    # vector archive, and a migration build supplies its own --math-archive.
+    # The scalar libm is required in both cases.  libm-2.44.a is the versioned
+    # glibc archive used by some experiment drivers; older drivers expose the
+    # same scalar code as libm.a, so only one of the two has to exist.
+    lib_names=('libmvec.a','libm.a','libm-2.44.a','libc.a','libgcc.a')
+    libs={}
+    for name in lib_names:
+        path=Path(run([cc,*target,'-print-file-name='+name],'path-'+name).strip()).resolve()
+        if path.is_file(): libs[name]=path
+    missing_required={'libm.a','libc.a','libgcc.a'}-libs.keys()
+    if missing_required:
+        raise RuntimeError('compiler-resolved libraries missing: '+', '.join(sorted(missing_required)))
     # The driver, not this script, must be the single source of truth for which
     # runtime libraries a build links.  Standard prefixes keep everything under
     # prefix/ or the sysroot; an experiment driver may also resolve libgcc.a
@@ -153,25 +174,30 @@ def main():
     # auditable rather than silently accepted.
     outside=sorted(f'{n}={p}' for n,p in libs.items()
                    if not (p.is_relative_to(prefix) or p.is_relative_to(sysroot)))
-    for n,p in libs.items():
-        if not p.is_file(): raise RuntimeError(f'compiler-resolved library missing: {n}={p}')
     if outside:
         print('NOTE: compiler-resolved libraries outside prefix/sysroot: '
               + ', '.join(outside), file=sys.stderr)
-    archive=a.math_archive or libs['libmvec.a']
-    archive_id=identity(archive)
+    scalar_libm=libs.get('libm-2.44.a') or libs['libm.a']
+    installed_archive=libs.get('libmvec.a')
+    archive=a.math_archive or installed_archive
+    if archive is None and not a.scalar_baseline:
+        raise RuntimeError('no vector math archive: pass --math-archive or --scalar-baseline')
+    archive_id=identity(archive) if archive is not None else None
     if a.math_archive:
-        if archive.samefile(libs['libmvec.a']):
+        if installed_archive is not None and archive.samefile(installed_archive):
             raise RuntimeError('explicit math archive aliases the installed libmvec')
-        for name in ('libm-2.44.a','libc.a','libgcc.a'):
-            with libs[name].open('rb') as stream:
-                if stream.read(8)!=b'!<arch>\n': raise RuntimeError(f'not a regular static archive: {libs[name]}')
+        for required in (scalar_libm,libs['libc.a'],libs['libgcc.a']):
+            with required.open('rb') as stream:
+                if stream.read(8)!=b'!<arch>\n': raise RuntimeError(f'not a regular static archive: {required}')
     # gcc-nm also reads slim GCC LTO archives.
     gcc_nm=prefix/'bin/riscv64-unknown-linux-gnu-gcc-nm'
-    allsyms=run([gcc_nm,'-g','--defined-only',archive],'libmvec-symbols')
+    if archive is None:
+        allsyms=''
+    else:
+        allsyms=run([gcc_nm,'-g','--defined-only',archive],'libmvec-symbols')
     available=set(re.findall(r'\b([A-Za-z_]\w*)\s*$',allsyms,re.M))
     public_symbols={x for x in available if x.startswith('_ZGV') and not x.endswith('_len')}
-    if not a.math_archive and len(public_symbols)<36:
+    if archive is not None and not a.math_archive and len(public_symbols)<36:
         raise RuntimeError(f'expected at least the 36 released symbols, got {len(public_symbols)}')
     # The ABI suite audits exactly the entries it declares (36 released plus any
     # candidates an explicit math archive adds); derive that list from abi.c so
@@ -261,6 +287,7 @@ def main():
     manifest['profile']=a.profile
     manifest['direct_interface']=a.direct_interface
     manifest['auto_interface']='nx'
+    manifest['scalar_baseline']=bool(a.scalar_baseline)
     manifest['lto']=a.lto
     manifest['timing_repeat']=a.timing_repeat
     manifest['lto_policy']='mixed: auto TUs non-LTO; other TUs and link use LTO' if a.lto else 'disabled'
@@ -269,7 +296,8 @@ def main():
     save()
     jobs=[]
     for f in selected:
-        available=(MODES if f in ('abi-public','float3-unit') else
+        available=(['scalar_strict'] if a.scalar_baseline else
+                   MODES if f in ('abi-public','float3-unit') else
                    (split_modes(f) if a.split_modes else extended_modes(f)))
         if a.split_modes:
             selected_modes=available
@@ -293,7 +321,10 @@ def main():
                           file=sys.stderr,flush=True)
             jobs.extend((f,[mode],mode) for mode in selected_modes)
         else:
-            jobs.append((f,available,None))
+            # The baseline is a deliberate single-mode image.  Reuse the split
+            # image path so perf.c selects the SINGLE_MODE layout and the final
+            # ELF audit checks that exact scalar call.
+            jobs.append((f,available,'scalar_strict' if a.scalar_baseline else None))
     for f,modes,split_mode in jobs:
         name=f if f in ('abi-public','float3-unit') else 'perf-'+f
         if split_mode:
@@ -397,7 +428,7 @@ def main():
                     timing_repeat=a.timing_repeat)
             extra_link=([out/'entry_rne.o',out/'tls_anchor.o','-Wl,--wrap=main'] if a.math_archive else [])
             # -lm is a linker script that can silently pull installed libmvec.
-            math_libraries=([archive,libs['libm-2.44.a'],libs['libc.a'],libs['libgcc.a']]
+            math_libraries=([archive,scalar_libm,libs['libc.a'],libs['libgcc.a']]
                             if a.math_archive else ['-lm','-lc','-lgcc'])
             link=[cc,*common,'-nostdlib','-static','-no-pie',*objs,*extra_link,out/'runtime.o','-Wl,--wrap=_trm_init','-Wl,--build-id=none',
                 '-T',source_here/'runtime/tls-safe.ld' if a.math_archive else source_root/'autovec/tls.ld','-T',source_root/'thirdparty/link.ld','-Wl,-Map='+str(dest/'link.map'),'-Wl,-t',
@@ -410,7 +441,7 @@ def main():
                 if re.search(r'(?:^|[\s/])libmvec\.a\(',mapping.replace(f'{archive}(','')):
                     raise RuntimeError('installed libmvec supplied symbols instead of explicit math archive')
                 entry['vector_archive']={**archive_id,'members':members}
-            if sha(archive)!=archive_id['sha256']:
+            if archive is not None and sha(archive)!=archive_id['sha256']:
                 raise RuntimeError('vector archive changed during build')
             resolved_libraries={}
             for line in trace.splitlines():
@@ -421,8 +452,8 @@ def main():
                     resolved=path.resolve()
                     if resolved!=libs[path.name]: raise RuntimeError('link trace library mismatch: '+str(resolved))
                     resolved_libraries[path.name]=str(resolved)
-            required_libraries={'libm-2.44.a','libc.a','libgcc.a'}
-            if not a.math_archive: required_libraries.add('libmvec.a')
+            required_libraries={scalar_libm.name,'libc.a','libgcc.a'}
+            if archive is not None and not a.math_archive: required_libraries.add('libmvec.a')
             if required_libraries-resolved_libraries.keys():
                 raise RuntimeError('link trace lacks '+str(sorted(required_libraries-resolved_libraries.keys())))
             entry['linked_libraries']=resolved_libraries
