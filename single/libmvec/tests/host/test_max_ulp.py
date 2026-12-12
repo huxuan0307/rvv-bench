@@ -42,6 +42,20 @@ class UpdateMaxTests(unittest.TestCase):
         upper = M.decimal_text(Fraction(1, 10 ** 50), ROUND_CEILING)
         self.assertNotEqual(Decimal(upper), 0)
 
+    def test_decimal_does_not_round_before_outward_scaling(self):
+        # 1+1e-61 must not collapse to 1 at 40 places: the endpoint is at 1e-40.
+        upper = M.decimal_text(Fraction(1) + Fraction(1, 10 ** 61), ROUND_CEILING)
+        lower = M.decimal_text(Fraction(1) - Fraction(1, 10 ** 61), ROUND_FLOOR)
+        self.assertEqual(upper, "1.0000000000000000000000000000000000000001")
+        self.assertEqual(lower, "0.9999999999999999999999999999999999999999")
+
+    def test_decimal_handles_negative_outward_rounding(self):
+        value = Fraction(-1, 3)
+        upper = M.decimal_text(value, ROUND_CEILING)
+        lower = M.decimal_text(value, ROUND_FLOOR)
+        self.assertGreaterEqual(Decimal(upper), value)
+        self.assertLessEqual(Decimal(lower), value)
+
 
 if __name__ == "__main__":
     unittest.main()

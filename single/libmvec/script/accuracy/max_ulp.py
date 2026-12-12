@@ -22,7 +22,8 @@ import argparse
 import csv
 import gzip
 import sys
-from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR
+from fractions import Fraction
 from pathlib import Path
 
 import mpfr_accuracy as core
@@ -48,13 +49,25 @@ def parse_args(argv=None):
 
 
 def decimal_text(value, rounding):
-    """Serialize a Fraction as a decimal interval endpoint without float loss."""
-    with localcontext() as ctx:
-        ctx.prec = 60
-        decimal = Decimal(value.numerator) / Decimal(value.denominator)
-        quantum = Decimal(1).scaleb(-40)
-        rounded = decimal.quantize(quantum, rounding=rounding)
-        return format(rounded, "f")
+    """Serialize a Fraction as a 40-place outward-rounded decimal endpoint."""
+    value = value if isinstance(value, Fraction) else Fraction(value)
+    scale = 10 ** 40
+    negative = value < 0
+    numerator = abs(value.numerator) * scale
+    denominator = value.denominator
+    if negative:
+        rounding = ROUND_CEILING if rounding == ROUND_FLOOR else ROUND_FLOOR
+    if rounding == ROUND_CEILING:
+        scaled = -((-numerator) // denominator)
+    elif rounding == ROUND_FLOOR:
+        scaled = numerator // denominator
+    else:
+        raise ValueError(f"unsupported decimal rounding: {rounding}")
+    if negative:
+        scaled = -scaled
+    sign = "-" if scaled < 0 else ""
+    digits = abs(scaled)
+    return f"{sign}{digits // scale}.{digits % scale:040d}"
 
 
 def update_max(best, mode, upper, lower, sample_id, precision, truth_class):
