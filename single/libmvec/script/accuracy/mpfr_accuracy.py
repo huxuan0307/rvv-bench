@@ -2642,8 +2642,9 @@ def main(argv=None):
     parser.add_argument("--oracle-dir", required=True, help="explicit frozen oracle-headers or perf header directory")
     parser.add_argument("--profile", required=True, choices=("unit", "perf"), help="frozen input corpus identity")
     parser.add_argument("--functions", default=",".join(FUNCTIONS), help="expected comma-separated function names (default: legacy seven)")
-    parser.add_argument("--interfaces", default="Nx,array", help="expected interfaces, Nx,array")
-    parser.add_argument("--lmuls", default="1,2", help="expected LMULs, 1,2")
+    parser.add_argument("--interfaces", default="Nx,array",
+                        help="expected interfaces, Nx,array; scalar with --scalar")
+    parser.add_argument("--lmuls", default="1,2", help="expected LMULs, 1,2; scalar implies 1")
     parser.add_argument("--scalar", action="store_true",
                         help="judge the scalar_strict capture: interface=scalar, lmul=1, cell functions allowed")
     parser.add_argument("--mpfr-library", help="explicit MPFR library with validated standard LP64 MPFR/GMP ABI only")
