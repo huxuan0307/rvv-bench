@@ -137,10 +137,11 @@ def main(argv: list[str] | None = None) -> int:
          "-I" + str(ROOT / "autovec"), "-c", str(ROOT / "single/common/am_runtime.c"),
          "-o", str(runtime)], "compile runtime")
     elf = output / f"scalar-{args.function}.elf"
+    libm = compiler_library(cc, "libm.a")
     run([cc, *common, "-nostdlib", "-static", "-no-pie", str(obj), str(runtime),
          "-Wl,--wrap=_trm_init", "-Wl,--build-id=none",
          "-T", str(TLS_LD), "-T", str(LINKER), str(AM),
-         "-Wl,--start-group", str(KLIB), str(compiler_library(cc, "libm.a")),
+         "-Wl,--start-group", str(KLIB), str(libm),
          str(compiler_library(cc, "libc.a")), str(compiler_library(cc, "libgcc.a")),
          "-Wl,--end-group", "-o", str(elf)], "link scalar capture")
 
@@ -200,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
             f"binary_sha256\t{sha(image)}\n"
             f"nemu\t{args.nemu.expanduser().resolve()}\n"
             f"nemu_sha256\t{sha(args.nemu.expanduser().resolve())}\n"
+            f"libm\t{libm}\n"
+            f"libm_sha256\t{sha(libm)}\n"
             f"observations\t{len(observations)}\n",
             encoding="utf-8")
         print(f"lanes={lanes}")
