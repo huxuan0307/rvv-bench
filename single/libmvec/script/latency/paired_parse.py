@@ -257,7 +257,9 @@ def _load_plan(manifest, headers):
                             require(unit_calls * max_repeat <= U32_MAX, 'calls 超出探针计数范围')
                             points[(idx, mode, n, batch, k, stream)] = unit_calls
                             count += 1
-                checks[block] = lane * count * (rounds + (repeat == 'auto')) if fn != 'calib' else 0
+                # Oracle checks are removed from the timing driver: math
+                # correctness is owned by the independent accuracy suite.
+                checks[block] = 0
     require(bool(points), '没有可表示的窗口')
     image_name = f'paired-{manifest["tag"]}.bin'
     bin_info = identity(manifest['artifacts'][image_name], 'BIN')

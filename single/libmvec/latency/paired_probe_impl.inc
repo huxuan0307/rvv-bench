@@ -166,27 +166,6 @@ static uint8_t pair_mbuf[PAIR_MAX_LANES] __attribute__ ((aligned (64)));
 static const double pair_zero_v[PAIR_MAX_LANES] __attribute__ ((aligned (64)))
 = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
 
-static void
-pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
-                   unsigned idx, const char *entry)
-{
-  for (unsigned i = 0; i < lanes; ++i)
-    {
-      ++pair_checks;
-      uint64_t got = pair_bits (out + i);
-      uint64_t a = pair_ordered (got), b = pair_ordered (ref[idx + i]);
-      uint64_t d = a > b ? a - b : b - a;
-      if (!pair_isfinite_bits (got) || d > ORACLE_LIMIT)
-        {
-          if (pair_failed++ < 8)
-            printf (
-                "PAIR_ERROR,entry=%s,index=%u,got=%llx,want=%llx,ulp=%llu\n",
-                entry, idx + i, (unsigned long long)got,
-                (unsigned long long)ref[idx + i], (unsigned long long)d);
-        }
-    }
-}
-
 #define PAIR_SEED_AT(i) pair_seed_vec (pair_seed0, (i), (lanes))
 #if PAIRED_BINARY
 #define PAIR_SEED2_AT(i) pair_seed_vec (pair_seed1, (i), (lanes))
@@ -413,11 +392,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
     w->cycles = PAIR_WIN_END () - w->begin;                                   \
     STORE (pair_tbuf, x, vl);                                                 \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT seed = LOAD (PAIR_SEED_AT (0), vl);                                  \
-      STORE (pair_tbuf, CALL (seed), vl);                                     \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_LAT_UNARY (#TAG, LANES, VT, LOAD, STORE, CALL, ZERO, ADD,      \
                           SCRUB);                                             \
   }
@@ -453,11 +427,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
     w->cycles = PAIR_WIN_END () - w->begin;                                   \
     STORE (pair_tbuf, x, vl);                                                 \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT seed = LOAD (PAIR_SEED_AT (0), vl);                                  \
-      STORE (pair_tbuf, CALL (seed), vl);                                     \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_MASK (w, SM, mask);                                            \
     PAIR_TRACE_LAT_UNARY (#TAG, LANES, VT, LOAD, STORE, CALL, ZERO, ADD,      \
                           SCRUB);                                             \
@@ -495,12 +464,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
     w->cycles = PAIR_WIN_END () - w->begin;                                   \
     STORE (pair_tbuf, y, vl);                                                 \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT sy = LOAD (PAIR_SEED_AT (0), vl);                                    \
-      VT sx = LOAD (PAIR_SEED2_AT (0), vl);                                   \
-      STORE (pair_tbuf, CALL (sy, sx), vl);                                   \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_LAT_BINARY (#TAG, LANES, VT, LOAD, STORE, CALL, ZERO, ADD,     \
                            PAIR_SCRUB_ID);                                    \
   }
@@ -539,12 +502,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
     w->cycles = PAIR_WIN_END () - w->begin;                                   \
     STORE (pair_tbuf, y, vl);                                                 \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT sy = LOAD (PAIR_SEED_AT (0), vl);                                    \
-      VT sx = LOAD (PAIR_SEED2_AT (0), vl);                                   \
-      STORE (pair_tbuf, CALL (sy, sx), vl);                                   \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_MASK (w, SM, mask);                                            \
     PAIR_TRACE_LAT_BINARY (#TAG, LANES, VT, LOAD, STORE, CALL, ZERO, ADD,     \
                            SCRUB);                                            \
@@ -608,11 +565,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
                         __riscv_vfadd (a2, a3, vl), vl);                      \
     STORE (pair_tbuf, a0, vl);                                                \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT seed = LOAD (PAIR_SEED_AT (0), vl);                                  \
-      STORE (pair_tbuf, CALL (seed), vl);                                     \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_TPUT_UNARY (#TAG, LANES, VT, LOAD, STORE, CALL);               \
   }
 
@@ -674,11 +626,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
                         __riscv_vfadd (a2, a3, vl), vl);                      \
     STORE (pair_tbuf, a0, vl);                                                \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT seed = LOAD (PAIR_SEED_AT (0), vl);                                  \
-      STORE (pair_tbuf, CALL (seed), vl);                                     \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_MASK (w, SM, mask);                                            \
     PAIR_TRACE_TPUT_UNARY (#TAG, LANES, VT, LOAD, STORE, CALL);               \
   }
@@ -753,12 +700,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
                         __riscv_vfadd (a2, a3, vl), vl);                      \
     STORE (pair_tbuf, a0, vl);                                                \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT sy = LOAD (PAIR_SEED_AT (0), vl);                                    \
-      VT sx = LOAD (PAIR_SEED2_AT (0), vl);                                   \
-      STORE (pair_tbuf, CALL (sy, sx), vl);                                   \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_TPUT_BINARY (#TAG, LANES, VT, LOAD, STORE, CALL);              \
   }
 
@@ -834,12 +775,6 @@ pair_oracle_check (const double *out, unsigned lanes, const uint64_t *ref,
                         __riscv_vfadd (a2, a3, vl), vl);                      \
     STORE (pair_tbuf, a0, vl);                                                \
     w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);             \
-    {                                                                         \
-      VT sy = LOAD (PAIR_SEED_AT (0), vl);                                    \
-      VT sx = LOAD (PAIR_SEED2_AT (0), vl);                                   \
-      STORE (pair_tbuf, CALL (sy, sx), vl);                                   \
-    }                                                                         \
-    pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, #TAG);            \
     PAIR_TRACE_MASK (w, SM, mask);                                            \
     PAIR_TRACE_TPUT_BINARY (#TAG, LANES, VT, LOAD, STORE, CALL);              \
   }
@@ -1072,7 +1007,6 @@ PAIR_PROBE (m1_auto) (unsigned round, pair_window *w)
   for (unsigned i = 0; i < lanes; ++i)
     pair_tbuf[i] = pair_auto_buf[i];
   w->checksum = pair_fnv_buf (PAIR_FNV_INIT, pair_tbuf, lanes);
-  pair_oracle_check (pair_tbuf, lanes, reference_bits, 0, "m1_auto");
 }
 #endif /* PAIR_ENABLED (8) */
 

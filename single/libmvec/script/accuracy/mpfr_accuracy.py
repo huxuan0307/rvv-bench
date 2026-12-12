@@ -623,8 +623,10 @@ def groups(reader, expected, modes=MODES):
         if "rne_ref_ulp" in row and row["rne_ref_ulp"] and not re.fullmatch(r"[0-9]+", row["rne_ref_ulp"]):
             raise ValueError(f"line {lineno}: rne_ref_ulp must be blank or an unsigned decimal integer")
         function = row["function"]
-        if function not in ALL_FUNCTIONS or row["interface"] not in ("Nx", "array") or row["lmul"] not in ("1", "2") or not row["sample_id"]:
+        if function not in ALL_FUNCTIONS or row["interface"] not in ("Nx", "array", "scalar") or row["lmul"] not in ("1", "2") or not row["sample_id"]:
             raise ValueError(f"line {lineno}: invalid function/interface/lmul/sample_id")
+        if row["interface"] == "scalar" and row["lmul"] != "1":
+            raise ValueError(f"line {lineno}: scalar interface requires lmul 1")
         key = (function, row["interface"], row["lmul"], row["sample_id"])
         if key[:3] not in expected:
             raise ValueError(f"line {lineno}: unexpected scope {key[:3]}")
@@ -2642,6 +2644,8 @@ def main(argv=None):
     parser.add_argument("--functions", default=",".join(FUNCTIONS), help="expected comma-separated function names (default: legacy seven)")
     parser.add_argument("--interfaces", default="Nx,array", help="expected interfaces, Nx,array")
     parser.add_argument("--lmuls", default="1,2", help="expected LMULs, 1,2")
+    parser.add_argument("--scalar", action="store_true",
+                        help="judge the scalar_strict capture: interface=scalar, lmul=1, cell functions allowed")
     parser.add_argument("--mpfr-library", help="explicit MPFR library with validated standard LP64 MPFR/GMP ABI only")
     parser.add_argument("--precisions", default="512,1024,2048", help="increasing MPFR bit precisions (default: 512,1024,2048)")
     parser.add_argument("--samples", type=int,
@@ -2661,11 +2665,18 @@ def main(argv=None):
         if not precisions or any(p < 64 or p > 16384 for p in precisions) or any(a >= b for a, b in zip(precisions, precisions[1:])):
             raise ValueError("precisions must strictly increase and each be in [64,16384]")
         functions = parse_selection(args.functions, ALL_FUNCTIONS, "functions")
-        if any(function in CELL_FUNCTIONS for function in functions):
+        if any(function in CELL_FUNCTIONS for function in functions) and not args.scalar:
             raise ValueError(f"{'/'.join(CELL_FUNCTIONS)} are judged by --cell-gate, "
                              "not by the legacy nine-column analyzer")
-        interfaces = parse_selection(args.interfaces, ("Nx", "array"), "interfaces")
-        lmuls = parse_selection(args.lmuls, ("1", "2"), "LMULs")
+        if args.scalar:
+            interfaces = parse_selection(
+                "scalar" if args.interfaces == "Nx,array" else args.interfaces,
+                ("scalar",), "interfaces")
+            lmuls = parse_selection(
+                "1" if args.lmuls == "1,2" else args.lmuls, ("1",), "LMULs")
+        else:
+            interfaces = parse_selection(args.interfaces, ("Nx", "array"), "interfaces")
+            lmuls = parse_selection(args.lmuls, ("1", "2"), "LMULs")
         oracles = load_oracles(args.oracle_dir, args.profile, functions)
         totals = {function: len(oracles[function][0]) for function in functions}
         threshold = None

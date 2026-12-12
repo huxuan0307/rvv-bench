@@ -43,7 +43,7 @@ typedef struct
   uint64_t begin;
   uint64_t cycles;
   uint64_t calls;       /* entry calls retired inside the window */
-  uint64_t checksum;    /* FNV-1a of the out-of-window oracle output */
+  uint64_t checksum;    /* FNV-1a of the window output (identity, not an oracle verdict) */
   uint64_t arg_fnv;     /* trace: FNV-1a of every call argument bit */
   uint64_t mask_fnv;    /* trace: FNV-1a of the predicate bits */
   unsigned steps;       /* lane-vectors executed in the timed loop */

@@ -6,7 +6,7 @@
 
 - **延迟**：`B=S=1`，上一次返回值经 `r-r` 和 `seed+(r-r)` 形成真实依赖，下一次调用仍收到原始 seed 位。masked 先清理 inactive 返回 lane，atan2 则把同一个零加到两个 operand。测到的是含加载、桥接和 ABI 代价的调用链，不是纯内核延迟。
 - **吞吐**：独立调用按相同 corpus 前缀和谓词运行；`B` 重复 pass，`S=1,2,4` 控制窗口内的独立 streams。`N` 是每 pass 的标量元素数，`L` 是每调用 lane 数；完整工作量是 `calls=R×K×B×(N/L)`。`N%L!=0` 或 `(N/L)%S!=0` 的点有显式 skip，不改工作量去凑结果。
-- **输入**：显式指定冻结的 binary64 正规、非零输入头与 SHA256 清单；参考必须有限。各头须包含 `DATA_COUNT`、`ORACLE_LIMIT`、`input_bits`、`reference_bits`；`second_bits` 仅用于 atan2。binary32 家族用同一格式的 8 位十六进制字（`U` 后缀），种子须为有限正规数且参考有限；`r-r` 闭环要求返回有限，所以指数型家族的种子必须避开溢出（exp(x) 溢出时 `inf-inf` 会破坏桥接）。若独立吞吐工具的一元头带第二参数占位，先派生严格一元头并锁其 SHA256，保留原头、派生关系和输入/参考位型，不把占位作为第二输入。`exp` 的正输入在仅延迟模式中限为 `x ≤ 709`，在包含吞吐模式中限为 `x ≤ 687`（给正值累加留余量）；有限下溢结果可维持闭环，不代表下溢语义已验。`sin` 不限有限正规输入幅度，但慢归约数据若纳入应单列其分布，避免冒充常见输入。RNE 下只有返回有限数的 active lane 才能用 `r-r` 恢复输入；调度校准需另以 trace 核验冻结前缀返回有限、恢复位型正确。窗口外的编码步距检查和 checksum 可定位问题，但不能代替真值 ULP、特殊值、完整 ABI 或消费者 LTO 验收。
+- **输入**：显式指定冻结的 binary64 正规、非零输入头与 SHA256 清单；参考必须有限。各头须包含 `DATA_COUNT`、`ORACLE_LIMIT`、`input_bits`、`reference_bits`；`second_bits` 仅用于 atan2。binary32 家族用同一格式的 8 位十六进制字（`U` 后缀），种子须为有限正规数且参考有限；`r-r` 闭环要求返回有限，所以指数型家族的种子必须避开溢出（exp(x) 溢出时 `inf-inf` 会破坏桥接）。若独立吞吐工具的一元头带第二参数占位，先派生严格一元头并锁其 SHA256，保留原头、派生关系和输入/参考位型，不把占位作为第二输入。`exp` 的正输入在仅延迟模式中限为 `x ≤ 709`，在包含吞吐模式中限为 `x ≤ 687`（给正值累加留余量）；有限下溢结果可维持闭环，不代表下溢语义已验。`sin` 不限有限正规输入幅度，但慢归约数据若纳入应单列其分布，避免冒充常见输入。RNE 下只有返回有限数的 active lane 才能用 `r-r` 恢复输入；调度校准需另以 trace 核验冻结前缀返回有限、恢复位型正确。窗口结构、编码步距检查和 checksum 只用于定位计时/映射问题，不再做运行时真值 oracle 比较；真值 ULP、特殊值、完整 ABI 和消费者 LTO 由独立精度/ABI 测试负责。
 
 ## 构建
 
@@ -34,9 +34,9 @@ python3 -B "$S/build_latency.py" --protocol paired \
 P,<index>,<l|t>,<N>,<B>,<K>,<S>,<round>,<calls>,<cycles>,<R>
 ```
 
-`round=0` 为 first，1–2 为 warmup，3 起为 steady。窗口在区间外缓冲输出；`PAIR_CHECK` 可能早于同一组最后一条 `P`。按键而非相邻行核对 `PAIR_SKIP`、`PAIR_WARN`、`PAIR_CHECK`，最后只允许一个 `PAIR_END`，其中 `records/checks/failed` 必须与明细一致。`K=0` 不运行计时工作，但普通探针仍做窗口外的 `L` 个检查；校准对照不做数学检查。带 `R` 的紧凑行是当前计时格式；无 `R` 的紧凑或 verbose `PAIR` 历史记录不能用作当前计时验收。
+`round=0` 为 first，1–2 为 warmup，3 起为 steady。窗口在区间外缓冲输出；`PAIR_CHECK` 可能早于同一组最后一条 `P`，当前只保留结构计数（`checks=0,failed=0`）。按键而非相邻行核对 `PAIR_SKIP`、`PAIR_WARN`、`PAIR_CHECK`，最后只允许一个 `PAIR_END`，其中 `records/checks/failed` 必须与明细一致。`K=0` 不运行计时工作；校准对照也不做数学检查。数学正确性由独立精度测试负责，不在计时运行中重复。带 `R` 的紧凑行是当前计时格式；无 `R` 的紧凑或 verbose `PAIR` 历史记录不能用作当前计时验收。
 
-`R` 是一个 `rdcycle` 区间内的重复倍数，范围 1–64。`auto` 每点用一个不记入正式轮次的窗口估算 `R`，目标 40,000 原始周期，可能在不同点、模式或候选中选不同 `R`。普通探针的这次预测也做窗口外检查。`calls` 已包含 `R`；成本直接用 `cycles/calls`，拟合时用 `cycles/R` 和 `calls/R`，不能再多除一次。`K=0` 只作诊断；非零工作报告要求原始 steady 窗全部不少于 20,000 cycles、至少五个 steady 窗，样本 CV ≤1%；相对差的绝对值低于 0.2% 是平局，边界不算平局。
+`R` 是一个 `rdcycle` 区间内的重复倍数，范围 1–64。`auto` 每点用一个不记入正式轮次的窗口估算 `R`，目标 40,000 原始周期，可能在不同点、模式或候选中选不同 `R`。这次预测不改变正式统计口径。`calls` 已包含 `R`；成本直接用 `cycles/calls`，拟合时用 `cycles/R` 和 `calls/R`，不能再多除一次。`K=0` 只作诊断；非零工作报告要求原始 steady 窗全部不少于 20,000 cycles、至少五个 steady 窗，样本 CV ≤1%；相对差的绝对值低于 0.2% 是平局，边界不算平局。
 
 ## 运行与验收
 
@@ -52,7 +52,7 @@ python3 -B "$S/paired_parse.py" --run "$RUN" --out "$ANALYSIS"
 - `samples.csv` 保留每轮的阶段、调用数和原始周期；`cells.csv` 按点给出稳态窗数、最小/平均周期、每调用成本、样本 CV 和质量状态。其中 `control` 为零工作诊断，`insufficient-steady`、`short-window`、`unstable` 分别为轮数、窗口和抖动不达标，只有 `eligible` 可用于拟合。
 - `fit.csv` 对同一 case/mode/N/B/S 下至少两个达标的非零 K 点，用平均原始周期除以 R 对调用数除以 R 拟合，含斜率、截距和最大相对残差。`acceptance.csv` 的 `complete` 仅表示单次运行及身份完整，不表示所有点达标，更不是性能 A/B 结论。
 - `paired_parse.py --manifest FILE --log FILE` 只核对 guest wire，输出 `evidence=diagnostic`，不生成计时 CSV；它不接收旧协议、trace 或不完整前缀。自动短窗预警来自未输出的预测窗；解析核对已有预警，质量仍按实际稳态窗判定。
-- 正式比较需要同配置的独立运行、冻结输入、完整窗口与 oracle、正确 footer、成功退出、单行 RTL Core 0 GOOD TRAP、DiffTest 参考及无错误/禁用证据。trace 镜像只用于参数位追踪，不由当前计时运行器验收；不同模拟器不做性能 A/B。
+- 正式比较需要同配置的独立运行、冻结输入、完整窗口、正确 footer、成功退出、单行 RTL Core 0 GOOD TRAP、DiffTest 参考及无错误/禁用证据。trace 镜像只用于参数位追踪，不由当前计时运行器验收；不同模拟器不做性能 A/B。
 
 ## 快速迭代流水线
 

@@ -113,10 +113,6 @@ static inline uint64_t cycle(void) {
 }
 static bits_t getbits(real_t x) { bits_t b; __builtin_memcpy(&b,&x,sizeof b); return b; }
 static real_t frombits(bits_t b) { real_t x; __builtin_memcpy(&x,&b,sizeof x); return x; }
-static uint64_t ordered(bits_t b) {
-    const bits_t sign=(bits_t)1 << (8*sizeof(bits_t)-1);
-    return b&sign ? (bits_t)~b : (b|sign);
-}
 static uint64_t checksum(size_t n) {
     uint64_t h=1469598103934665603ULL;
     for (size_t i=0;i<n;++i) h=(h^getbits(output.y[i]))*1099511628211ULL;
@@ -145,9 +141,6 @@ static void verify(unsigned mode,size_t n) {
         if(mode==MODES+1) { if(got!=GUARD) fail("empty-store",mode,n,i,got,GUARD); continue; }
         if(mode==MODES+2) { if(got!=input_bits[i]) fail("copy",mode,n,i,got,input_bits[i]); continue; }
 #endif
-        uint64_t a=ordered(got),b=ordered(reference_bits[i]);
-        uint64_t distance=a>b?a-b:b-a;
-        if(distance>ORACLE_LIMIT) fail("oracle",mode,n,i,got,reference_bits[i]);
     }
 }
 static void record_sample(unsigned mode,unsigned n,unsigned k,unsigned iteration,unsigned order) {

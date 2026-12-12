@@ -34,7 +34,7 @@ python3 -B single/libmvec/script/build.py \
 ## Manifest（schema_version = 1）
 
 `schema_version: 1`、`suite: libmvec-xs`、`build_status`、工具身份（gcc 版本、binutils 等）、库与
-sysroot 身份、源码快照、support archives、oracle（冻结输入头 sha256）及 cases。
+sysroot 身份、源码快照、support archives、冻结输入头 sha256（不再做运行时 oracle 比较）及 cases。
 
 每个性能 case 记录 name、suite、BIN/ELF 与 sha256，以及 `expected`：function、profile、
 `wire_format: csv3`、modes、lengths、batches、phases（first=1,warmup=2,steady=7）、sample_count、
@@ -166,7 +166,7 @@ python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
 
 ## 测量与证据边界
 
-- 先缓冲全部样本再打印；oracle、初始化、校验、checksum、打印都在计时外。`rdcycle` 控制只读一对
+- 先缓冲全部样本再打印；初始化、结构校验、checksum、打印都在计时外，数学正确性由独立精度测试负责。`rdcycle` 控制只读一对
   计数器，empty/copy 各调用 K 次；不扣开销、不删除离群值。控制组只保留原始样本/原始计数，
   不生成按元素归一化指标；v3 的窗口下限/CV 质量判定只施加于非控制模式。
 - 构建、NEMU、gsim、collect 分离；完整参数运行前先要有小用例格式确认；仿真期间按授权与批次规则

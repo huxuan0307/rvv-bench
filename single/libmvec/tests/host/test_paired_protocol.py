@@ -78,8 +78,8 @@ class ProtocolTests(unittest.TestCase):
             'window_target=40000,max_repeat=64,min_steady=5,only_cases=m1_fixed_unmasked\n',
             f'PAIR_CASE,0,{CASE},atan,2\n',
             'PAIR_SEED,function=atan,N=2,count=2,unary_fnv=a1191300c548b8fb,pair_fnv=a1191300c548b8fb\n',
-            f'PAIR_CHECK,case={CASE},mode=latency,N=2,checks=36,failed=0\n',
-            f'PAIR_CHECK,case={CASE},mode=tput,N=2,checks=36,failed=0\n',
+            f'PAIR_CHECK,case={CASE},mode=latency,N=2,checks=0,failed=0\n',
+            f'PAIR_CHECK,case={CASE},mode=tput,N=2,checks=0,failed=0\n',
             f'PAIR_SKIP,case={CASE},mode=tput,kind=ncall_not_divisible_by_streams,N=2,L=2,B=4,K=0,streams=2\n',
             f'PAIR_SKIP,case={CASE},mode=tput,kind=ncall_not_divisible_by_streams,N=2,L=2,B=4,K=1,streams=2\n',
             f'PAIR_WARN,case={CASE},mode=latency,N=2,B=1,K=1,S=1,kind=window_too_short,'
@@ -91,11 +91,11 @@ class ProtocolTests(unittest.TestCase):
                 for r in range(8):
                     self.log.append(f'P,0,{mode},2,{batch},{k},1,{r},{k * batch * rep},'
                                     f'{32000 if k else 97},{rep}\n')
-        self.log.append('PAIR_END,status=ok,checks=72,failed=0,records=32\n')
+        self.log.append('PAIR_END,status=ok,checks=0,failed=0,records=32\n')
 
     def test_complete_wire_and_buffered_checks(self):
         points, warns, count = wire.parse_wire(self.log, self.plan)
-        self.assertEqual((len(points), sum(len(p.cycles) for p in points.values()), count), (4, 32, 72))
+        self.assertEqual((len(points), sum(len(p.cycles) for p in points.values()), count), (4, 32, 0))
         self.assertEqual(warns, {(0, 'latency', 2, 1, 1, 1): 19840})
         self.assertEqual(points[(0, 'tput', 2, 4, 1, 1)].repeat, 3)
 
@@ -164,9 +164,9 @@ class ProtocolTests(unittest.TestCase):
         for i, fn in enumerate(order):
             rows += [row.replace('atan', fn).replace('P,0,', f'P,{i},')
                      for row in self.log[2:-1]]
-        rows += ['PAIR_END,status=ok,checks=144,failed=0,records=64\n']
+        rows += ['PAIR_END,status=ok,checks=0,failed=0,records=64\n']
         points, _, checks = wire.parse_wire(rows, plan)
-        self.assertEqual((len(points), checks), (8, 144))
+        self.assertEqual((len(points), checks), (8, 0))
         for i, old, new in [(1, order[0], order[0] + 'f'), (2, 'unmasked', 'masked'),
                             (3, 'a1191300c548b8fb', '0')]:
             with self.subTest(old=old), self.assertRaises(wire.ProtocolError):
@@ -285,7 +285,7 @@ class ProtocolTests(unittest.TestCase):
             run = runner.launch_rtl(args, self.image, self.plan.bin_info,
                                     build=(doc, wire.common.sha256(doc), self.manifest['data']['headers']))
             parsed = runner.audit_run(run)
-            self.assertEqual(parsed[3], 72)
+            self.assertEqual(parsed[3], 0)
             validate.assert_called_with(run / 'reference.so')
             original = parsed[-1]
             for field, value in [('returncode', 1), ('timed_out', True), ('aborted', True),

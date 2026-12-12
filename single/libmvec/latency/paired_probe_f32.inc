@@ -162,7 +162,7 @@ PAIRED_PAIR_FNV (unsigned n)
   return PAIRED_SEED_FNV (n);
 }
 
-/* ---- oracle ------------------------------------------------------------ */
+/* ---- output identity ---------------------------------------------------- */
 static float pair_f32_tbuf[PAIR_F32_MAX_LANES] __attribute__ ((aligned (64)));
 static const float pair_f32_zero[PAIR_F32_MAX_LANES]
     __attribute__ ((aligned (64))) = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
@@ -180,44 +180,12 @@ pair_bits32 (const float *p)
   return b;
 }
 
-static inline int
-pair_f32_isfinite (uint32_t b)
-{
-  return ((b >> 23) & 0xff) != 0xff;
-}
-
-static inline uint32_t
-pair_f32_ordered (uint32_t b)
-{
-  const uint32_t sign = 1u << 31;
-  return (b & sign) ? ~b : (b | sign);
-}
-
 static uint64_t
 pair_f32_fnv_buf (uint64_t h, const float *p, unsigned n)
 {
   for (unsigned i = 0; i < n; ++i)
     h = pair_fnv (h, (uint64_t) pair_bits32 (p + i));
   return h;
-}
-
-static void
-pair_f32_oracle_check (const float *out, unsigned lanes, const uint32_t *ref,
-                       const char *entry)
-{
-  for (unsigned i = 0; i < lanes; ++i)
-    {
-      ++pair_checks;
-      uint32_t got = pair_bits32 (out + i);
-      uint32_t a = pair_f32_ordered (got), b = pair_f32_ordered (ref[i]);
-      uint32_t d = a > b ? a - b : b - a;
-      if (!pair_f32_isfinite (got) || d > ORACLE_LIMIT)
-        {
-          if (pair_failed++ < 8)
-            printf ("PAIR_ERROR,entry=%s,index=%u,got=%x,want=%x,ulp=%u\n",
-                    entry, i, got, ref[i], d);
-        }
-    }
 }
 
 #define PAIR_F32_SEED_AT(i) (pair_seed0f + (size_t) (i) * lanes)
@@ -251,11 +219,6 @@ pair_f32_oracle_check (const float *out, unsigned lanes, const uint32_t *ref,
     w->cycles = PAIR_WIN_END () - w->begin;                                   \
     STORE (pair_f32_tbuf, x, vl);                                             \
     w->checksum = pair_f32_fnv_buf (PAIR_FNV_INIT, pair_f32_tbuf, lanes);     \
-    {                                                                         \
-      VT seed = LOAD (PAIR_F32_SEED_AT (0), vl);                              \
-      STORE (pair_f32_tbuf, CALL (seed), vl);                                 \
-    }                                                                         \
-    pair_f32_oracle_check (pair_f32_tbuf, lanes, reference_bits, #TAG);       \
   }
 
 #define PAIR_F32_LAT_MASKED(TAG, LANES, VT, MASKVT, MSET, LOAD, STORE, CALL,  \
@@ -288,11 +251,6 @@ pair_f32_oracle_check (const float *out, unsigned lanes, const uint32_t *ref,
     w->cycles = PAIR_WIN_END () - w->begin;                                   \
     STORE (pair_f32_tbuf, x, vl);                                             \
     w->checksum = pair_f32_fnv_buf (PAIR_FNV_INIT, pair_f32_tbuf, lanes);     \
-    {                                                                         \
-      VT seed = LOAD (PAIR_F32_SEED_AT (0), vl);                              \
-      STORE (pair_f32_tbuf, CALL (seed), vl);                                 \
-    }                                                                         \
-    pair_f32_oracle_check (pair_f32_tbuf, lanes, reference_bits, #TAG);       \
   }
 
 /* ---- throughput probes: same frozen args, independent calls ------------ */
@@ -351,11 +309,6 @@ pair_f32_oracle_check (const float *out, unsigned lanes, const uint32_t *ref,
                         __riscv_vfadd (a2, a3, vl), vl);                      \
     STORE (pair_f32_tbuf, a0, vl);                                            \
     w->checksum = pair_f32_fnv_buf (PAIR_FNV_INIT, pair_f32_tbuf, lanes);     \
-    {                                                                         \
-      VT seed = LOAD (PAIR_F32_SEED_AT (0), vl);                              \
-      STORE (pair_f32_tbuf, CALL (seed), vl);                                 \
-    }                                                                         \
-    pair_f32_oracle_check (pair_f32_tbuf, lanes, reference_bits, #TAG);       \
   }
 
 #define PAIR_F32_TPUT_MASKED(TAG, LANES, VT, MASKVT, MSET, LOAD, STORE, CALL) \
@@ -414,11 +367,6 @@ pair_f32_oracle_check (const float *out, unsigned lanes, const uint32_t *ref,
                         __riscv_vfadd (a2, a3, vl), vl);                      \
     STORE (pair_f32_tbuf, a0, vl);                                            \
     w->checksum = pair_f32_fnv_buf (PAIR_FNV_INIT, pair_f32_tbuf, lanes);     \
-    {                                                                         \
-      VT seed = LOAD (PAIR_F32_SEED_AT (0), vl);                              \
-      STORE (pair_f32_tbuf, CALL (seed), vl);                                 \
-    }                                                                         \
-    pair_f32_oracle_check (pair_f32_tbuf, lanes, reference_bits, #TAG);       \
   }
 
 /* ---- case instantiation ------------------------------------------------ */
