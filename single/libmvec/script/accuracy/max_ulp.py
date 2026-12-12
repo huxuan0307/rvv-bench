@@ -4,9 +4,11 @@
 The input is the nine-column lane CSV written by ``scalar_capture.py`` or the
 vector accuracy collector.  Truth comes only from the same independent MPFR
 directed enclosure used by ``mpfr_accuracy.py``; the frozen reference bits are
-not used as truth.  For each (function, interface, lmul, frm) this tool emits
-the largest rigorous upper bound over all corpus lanes, the corresponding lower
-bound, the lane that produced it, and the MPFR precision.
+not used as truth.  For each selected (function, interface, lmul, frm) this tool emits the largest
+rigorous upper bound over all corpus lanes, the corresponding lower bound, the
+lane that produced it, and the MPFR precision.  The default and canonical frm is
+RNE (round-to-nearest, ties-to-even); other modes are raw evidence only and are
+not part of the reported ULP unless explicitly requested.
 
 Because the MPFR bounds enclose the mathematical value, the reported maximum is
 an upper bound.  The lower bound is printed beside it; equality at the printed
@@ -40,6 +42,9 @@ def parse_args(argv=None):
     ap.add_argument("--lmuls", default="1" if "--scalar" in (argv or sys.argv[1:]) else "1,2")
     ap.add_argument("--scalar", action="store_true",
                     help="judge scalar captures: interface=scalar, lmul=1")
+    ap.add_argument("--frm", default="RNE",
+                    help="comma-separated frm(s) to adjudicate; default RNE "
+                         "(round-to-nearest); other modes are raw-only")
     ap.add_argument("--mpfr-library", help="explicit MPFR library")
     ap.add_argument("--precisions", default="512,1024,2048")
     ap.add_argument("--output", type=Path, help="write CSV here instead of stdout")
@@ -77,8 +82,8 @@ def update_max(best, mode, upper, lower, sample_id, precision, truth_class):
                           precision=precision, truth_class=truth_class)
 
 
-def max_for_group(mpfr, key, rows, precisions):
-    """Return {mode: record} for one five-frm lane group or {} if unjudgeable."""
+def max_for_group(mpfr, key, rows, precisions, modes):
+    """Return {mode: record} for one lane group or {} if unjudgeable."""
     function, _interface, _lmul, sample_id = key
     x, z, _ref, _ignore = rows["RNE"]
     bounds = None
@@ -96,7 +101,7 @@ def max_for_group(mpfr, key, rows, precisions):
         return {}
     fmt = core.B32 if core.function_sew(function) == 32 else core.B64
     best = {}
-    for mode in core.MODES:
+    for mode in modes:
         got = rows[mode][3]
         if got is None or core.ieee_kind(got, fmt) not in ("normal", "subnormal", "zero"):
             continue
@@ -122,6 +127,9 @@ def main(argv=None):
         raise SystemExit("--functions must be nonempty")
     interfaces = tuple(value.strip() for value in args.interfaces.split(",") if value.strip())
     lmuls = tuple(value.strip() for value in args.lmuls.split(",") if value.strip())
+    modes = tuple(value.strip() for value in args.frm.split(",") if value.strip())
+    if not modes or any(mode not in core.MODES for mode in modes):
+        raise SystemExit(f"--frm must be a nonempty subset of {','.join(core.MODES)}")
     precisions = tuple(int(value) for value in args.precisions.split(","))
     if not precisions or any(a >= b for a, b in zip(precisions, precisions[1:])) or precisions[-1] > 16384:
         raise SystemExit("--precisions must strictly increase up to 16384")
@@ -137,12 +145,12 @@ def main(argv=None):
     mpfr = core.MPFR(args.mpfr_library)
     for key, rows in core.groups(load_rows(args.input), expected, core.MODES):
         groups_seen += 1
-        found = max_for_group(mpfr, key, rows, precisions)
+        found = max_for_group(mpfr, key, rows, precisions, modes)
         scope = (key[0], key[1], key[2])
         if not found:
             errors.append(f"{key}: no adjudicable lane (truth or result non-finite/cross-binade)")
             continue
-        missing = [mode for mode in core.MODES if mode not in found]
+        missing = [mode for mode in modes if mode not in found]
         if missing:
             errors.append(f"{key}: missing adjudicated modes {','.join(missing)}")
         for mode, record in found.items():
@@ -164,9 +172,9 @@ def main(argv=None):
         writer.writerow(("function", "interface", "lmul", "frm",
                          "max_abs_error_ulp_upper", "max_abs_error_ulp_lower",
                          "sample_id", "precision", "truth_class"))
-        for (function, interface, lmul), modes in sorted(best.items()):
-            for mode in core.MODES:
-                record = modes.get(mode)
+        for (function, interface, lmul), records in sorted(best.items()):
+            for mode in modes:
+                record = records.get(mode)
                 if record is None:
                     continue
                 writer.writerow((function, interface, lmul, mode,

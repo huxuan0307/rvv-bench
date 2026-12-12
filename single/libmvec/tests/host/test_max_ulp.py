@@ -49,6 +49,11 @@ class UpdateMaxTests(unittest.TestCase):
         self.assertEqual(upper, "1.0000000000000000000000000000000000000001")
         self.assertEqual(lower, "0.9999999999999999999999999999999999999999")
 
+    def test_default_frm_is_rne(self):
+        args = M.parse_args(["lanes.csv", "--oracle-dir", ".", "--profile", "perf",
+                             "--functions", "expf", "--scalar"])
+        self.assertEqual(args.frm, "RNE")
+
     def test_decimal_handles_negative_outward_rounding(self):
         value = Fraction(-1, 3)
         upper = M.decimal_text(value, ROUND_CEILING)
