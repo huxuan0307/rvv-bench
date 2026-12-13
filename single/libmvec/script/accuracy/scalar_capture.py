@@ -126,8 +126,10 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"NEMU not found: {args.nemu}")
 
     cc = shutil.which(args.cc) or args.cc
-    if not Path(cc).is_file():
+    cc_path = Path(cc).expanduser().resolve()
+    if not cc_path.is_file():
         raise SystemExit(f"compiler not found: {args.cc}")
+    cc_sha256 = sha(cc_path)
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     build = output / "build"
@@ -137,25 +139,25 @@ def main(argv: list[str] | None = None) -> int:
     compile_flags = [*common, "-O2", "-fno-builtin", "-fno-tree-vectorize",
                      "-frounding-math", "-I" + str(header.parent)]
     obj = build / "scalar_capture.o"
-    run([cc, *compile_flags, f'-DDATA_HEADER="{header.name}"',
+    run([str(cc_path), *compile_flags, f'-DDATA_HEADER="{header.name}"',
          "-DSINGLE=1", "-DFUNC=" + args.function, f"-DSAMPLE_COUNT={samples}",
          f"-DFRM_COUNT={frm_count}",
          "-c", str(ACCURACY / "scalar_capture.c"), "-o", str(obj)], "compile scalar capture")
     runtime = build / "runtime.o"
-    run([cc, *common, "-O2", "-ffreestanding", "-fno-builtin", "-fno-tree-vectorize",
+    run([str(cc_path), *common, "-O2", "-ffreestanding", "-fno-builtin", "-fno-tree-vectorize",
          "-I" + str(ROOT / "autovec"), "-c", str(ROOT / "single/common/am_runtime.c"),
          "-o", str(runtime)], "compile runtime")
     elf = output / f"scalar-{args.function}.elf"
-    libm = compiler_library(cc, "libm.a")
-    run([cc, *common, "-nostdlib", "-static", "-no-pie", str(obj), str(runtime),
+    libm = compiler_library(str(cc_path), "libm.a")
+    run([str(cc_path), *common, "-nostdlib", "-static", "-no-pie", str(obj), str(runtime),
          "-Wl,--wrap=_trm_init", "-Wl,--build-id=none",
          "-T", str(TLS_LD), "-T", str(LINKER), str(AM),
          "-Wl,--start-group", str(KLIB), str(libm),
-         str(compiler_library(cc, "libc.a")), str(compiler_library(cc, "libgcc.a")),
+         str(compiler_library(str(cc_path), "libc.a")), str(compiler_library(str(cc_path), "libgcc.a")),
          "-Wl,--end-group", "-o", str(elf)], "link scalar capture")
 
     image = output / f"scalar-{args.function}.bin"
-    objcopy = Path(cc).with_name(Path(cc).name.replace("gcc", "objcopy"))
+    objcopy = cc_path.with_name(cc_path.name.replace("gcc", "objcopy"))
     if not objcopy.is_file():
         raise SystemExit(f"objcopy not found beside compiler: {objcopy}")
     run([str(objcopy), "-O", "binary", str(elf), str(image)], "objcopy scalar capture")
@@ -208,6 +210,8 @@ def main(argv: list[str] | None = None) -> int:
             f"data_count\t{count}\n"
             f"header\t{header}\n"
             f"header_sha256\t{actual_sha}\n"
+            f"cc\t{cc_path}\n"
+            f"cc_sha256\t{cc_sha256}\n"
             f"binary\t{image}\n"
             f"binary_sha256\t{sha(image)}\n"
             f"nemu\t{args.nemu.expanduser().resolve()}\n"
