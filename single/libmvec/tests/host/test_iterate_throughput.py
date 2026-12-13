@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'script'
-sys.path.insert(0, str(SCRIPT))
+sys.path.insert(0, str(SCRIPT / 'throughput'))
 import iterate_throughput as pipeline  # noqa: E402
 
 HEADER = ['record_type', 'case', 'function', 'mode', 'n', 'k', 'r', 'phase',

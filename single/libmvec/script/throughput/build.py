@@ -10,8 +10,8 @@ import subprocess
 import sys
 import shlex
 
-HERE=Path(__file__).resolve().parent          # single/libmvec/script
-LIB=HERE.parent                                # single/libmvec
+HERE=Path(__file__).resolve().parent          # single/libmvec/script/throughput
+LIB=HERE.parents[1]                            # single/libmvec
 ROOT=LIB.parents[1]                            # rvv-bench 仓库根
 THROUGHPUT=LIB/'throughput'
 RUNTIME=LIB/'runtime'
@@ -21,6 +21,7 @@ UNIT=LIB/'tests/unit'
 OVERLAY=LIB/'overlay'
 # Function families, their arity and the archive/ABI markers all come from the
 # shared registry; this builder keeps no function list of its own.
+sys.path.insert(0, str(HERE.parent))
 from function_registry import (BINARY_FUNCTIONS as _BINARY_FUNCTIONS,
                                BUILD_FUNCTIONS as _BUILD_FUNCTIONS,
                                DATA_PATH as REGISTRY_DATA_PATH,
@@ -257,7 +258,7 @@ def main():
                                    'kernel-calibration.c','kernel.h')]
            +[RUNTIME/n for n in ('entry_rne.c','tls_anchor.c','tls-safe.ld')]
            +[ABI/'abi.c',ABI/'abi-data.h',TRACE/'trace.c',UNIT/'float3_unit.c',
-             THROUGHPUT/'README.md',OVERLAY/'bits/math-vector.h',HERE/'build.py',HERE/'build_trace.py',
+             THROUGHPUT/'README.md',OVERLAY/'bits/math-vector.h',HERE/'build.py',HERE.parent/'build_trace.py',
              ROOT/'autovec/av_runtime.c',ROOT/'autovec/av_runtime.h',
              ROOT/'single/common/am_runtime.c',ROOT/'autovec/tls.ld',ROOT/'thirdparty/link.ld',
              REGISTRY_DATA_PATH])

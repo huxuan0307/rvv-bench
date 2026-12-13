@@ -103,7 +103,7 @@ export TEST_TMPDIR=$(mktemp -d "$RUN/fixtures-XXXXXX")
 
 G4 的性能测量有两种档位，共用同一套协议、窗口门限和统计口径，只是成本与精度不同。**迭代期用 fast 档，正式证据用 full 档**；fast 档的数值不能直接当作 G4 交付结论。
 
-| 档位 | 延迟（`script/latency/iterate_paired.py`） | 吞吐（`script/iterate_throughput.py`） |
+| 档位 | 延迟（`script/latency/iterate_paired.py`） | 吞吐（`script/throughput/iterate_throughput.py`） |
 |---|---|---|
 | 每条命令做什么 | 每个 (函数, 探针) 单独建镜像 → NEMU 预检 → GSIM → 汇总 CSV，镜像并行 | 每个 (函数, 模式) 单独建镜像 → NEMU 预检 → 分片 GSIM → 汇总 CSV |
 | 快档参数 | `K=1`、8 轮、`R` 由构建器 `--timing-repeat auto` 自选（目标 40,000） | `R` 按 `30,000 ÷ (N·K·预期周期/元素)` 逐模式自选，可 `--retry-short-window` 自动放大重跑 |
@@ -118,7 +118,7 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
   --header-sha-file "$DATA/SHA256SUMS" --emu "$EMU" --reference "$REF" \
   --functions sin,exp \
   --probes m1_scalable_unmasked,m1_auto --jobs 4 --output "$OUT" --pair-check
-python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$FROZEN" \
+python3 -B "$S/throughput/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$FROZEN" \
   --case sin,exp --emu "$EMU" --reference "$REF" \
   --jobs 20 --r-cache "$TASK/data/r-cache.json" --output "$OUT"
 ```

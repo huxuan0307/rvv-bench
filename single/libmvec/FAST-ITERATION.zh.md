@@ -55,12 +55,12 @@ python3 -B "$S/latency/iterate_paired.py" --prefix "$PREFIX" --data-dir "$DATA" 
 - 实测快档：四格并行 **5 分 50 秒**（建镜像 2 秒 + NEMU 预检 <1 秒 + GSIM 338 秒 + 解析 1 秒），
   周期/调用 m1 163.34 / m2 177.18 / m4 283.80 / m8 405.63，CV ≤0.1%，门限全 ok。
 
-## 2. 吞吐（库态 A/B，`script/iterate_throughput.py`）
+## 2. 吞吐（库态 A/B，`script/throughput/iterate_throughput.py`）
 
 正式协议：每个 `(函数, 模式)` 单独建镜像 → NEMU 预检 → 分片 GSIM → 汇总；十轮中前 3 轮预热、后 7 轮 steady，周期/元素 = 稳态 S 轮平均窗口周期 ÷ R ÷ (N·K)（S=7，即 sum(稳态窗 cycle) ÷ S ÷ R ÷ (N·K)）。
 
 ```sh
-python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
+python3 -B "$S/throughput/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --case sin,exp --emu "$EMU" --reference "$REF" \
   --profile fast --jobs 10 --output "$OUT" --pair-check --timeout 24h
 ```
@@ -83,7 +83,7 @@ python3 -B "$M/build_candidate_archive.py" --gcc "$GCC" \
 # 打印 ARCHIVE=<路径> 与 SHA256=<值>；失败打印 ARCHIVE_REJECTED <原因> 并返回非零
 
 # ② 单格镜像：只链接候选归档，镜像里只允许出现本格符号
-python3 -B "$S/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA" \
+python3 -B "$S/throughput/build.py" --prefix "$PREFIX" --output "$BUILD" --data-dir "$DATA" \
   --case <fn> --profile grid --lengths 128 --batches 1 --timing-repeat 6 --lto \
   --direct-interface nx --split-modes --modes direct_m4 \
   --math-archive "$ARCHIVE_OUT/libmvec-glibc.a"

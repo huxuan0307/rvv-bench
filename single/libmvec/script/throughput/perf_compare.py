@@ -14,6 +14,9 @@ import re
 from fractions import Fraction
 from pathlib import Path
 from statistics import fmean, stdev
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runner_common import (CALIBRATION_MODES, CV_MAX, MAX_TIMING_REPEAT,
                            MIN_STEADY, PERF_FUNCTIONS, U64_MAX, WINDOW_MIN)

@@ -7,10 +7,10 @@
 `tests/abi/`（abi.c、abi-data.h）。历史 v2/kv1 日志只按采集时的协议核验，不套用下文的 v3 质量门槛；
 本目录的协议不替代正确性、ABI 或数学精度验收。
 
-## 构建（`script/build.py`）
+## 构建（`script/throughput/build.py`）
 
 ```sh
-python3 -B single/libmvec/script/build.py \
+python3 -B single/libmvec/script/throughput/build.py \
   --prefix <toolchain-prefix> --data-dir <frozen-input-headers> \
   --output <new-build-dir> --case log --profile n16
 ```
@@ -94,12 +94,12 @@ KV v1（历史）：每行一个 `LIBMVEC_*` tag 与空格分隔 `key=value`：
 `CHECK`（case/checks/failed=0）、`COMPLETE`（case/status=pass）；准确性 ABI 程序为 36 条
 `LIBMVEC_ABI`，任意错误仍是非零退出。
 
-## 运行（`script/run.py`）
+## 运行（`script/throughput/run.py`）
 
 ```sh
-python3 -B single/libmvec/script/run.py nemu --manifest <build>/manifest.json \
+python3 -B single/libmvec/script/throughput/run.py nemu --manifest <build>/manifest.json \
   --nemu <riscv64-nemu-interpreter> --output <new-timestamped-run-dir>
-python3 -B single/libmvec/script/run.py gsim --manifest <build>/manifest.json \
+python3 -B single/libmvec/script/throughput/run.py gsim --manifest <build>/manifest.json \
   --emu <non-static-gsim> --reference <refmodel> \
   --output <new-timestamped-run-dir>
 ```
@@ -112,11 +112,11 @@ python3 -B single/libmvec/script/run.py gsim --manifest <build>/manifest.json \
 - 运行目录必须全新且带日期时间，不放在 build 路径；每 case 独立 cwd、staged BIN 双 SHA、stdout/stderr
   分开；工具/配置/命令身份写入运行元数据。仿真结束前不得把中间结果当验收结论。
 
-## 采集与对比（`script/collect.py`、`script/perf_compare.py`）
+## 采集与对比（`script/throughput/collect.py`、`script/throughput/perf_compare.py`）
 
 ```sh
-python3 -B single/libmvec/script/collect.py --run <run-dir> --require-complete
-python3 -B single/libmvec/script/perf_compare.py --function log --n 128 --k 1 4 \
+python3 -B single/libmvec/script/throughput/collect.py --run <run-dir> --require-complete
+python3 -B single/libmvec/script/throughput/perf_compare.py --function log --n 128 --k 1 4 \
   --before 接口A=<accepted.csv> --after 接口B=<accepted.csv> \
   --max-regression 5 --output <new-comparison.csv>
 ```
@@ -137,14 +137,14 @@ python3 -B single/libmvec/script/perf_compare.py --function log --n 128 --k 1 4 
   `--max-regression` 是回退百分比上限（默认 5%，仅作筛选，不是正确性证明），`--output` 必须是新文件。
   单次运行比较只用于筛选，必须具备同配置的另一独立复跑；不同模拟器、不同窗口或未验收数据不得混算。
 
-## 快速迭代流水线（`script/iterate_throughput.py`）
+## 快速迭代流水线（`script/throughput/iterate_throughput.py`）
 
 一条命令串起「建单模式镜像 → NEMU 预检 → GSIM → 汇总表」：一个函数建一份 `--split-modes`
 清单（每个测量模式一个镜像），镜像之间并行仿真，`run.py` 的 `--jobs` 上限 4，因此流水线按 4 个
 镜像一片切开并行；墙钟由最慢的镜像决定。
 
 ```sh
-python3 -B "$S/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
+python3 -B "$S/throughput/iterate_throughput.py" --prefix "$PREFIX" --data-dir "$DATA" \
   --case sin,exp --emu "$EMU" --reference "$REF" \
   --profile fast --jobs 10 --output "$OUT" --pair-check --timeout 24h
 ```

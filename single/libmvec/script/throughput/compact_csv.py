@@ -16,7 +16,11 @@ data_rows 仅计 D 行，logical_records 仅计 SAMPLE/CALIBRATION。
 """
 from __future__ import annotations
 
+from pathlib import Path
 import re
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 U64_MAX = (1 << 64) - 1
 MODES = ('scalar_strict', 'scalar_fast', 'auto_m1', 'auto_m2',

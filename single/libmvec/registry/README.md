@@ -13,8 +13,8 @@ script/function_registry.py  加载、导入期校验、派生常量
 
 | 模块 | 用途 |
 | --- | --- |
-| `script/build.py` | 构建族、二元函数、仅归档函数、编译器 ABI 族、入口符号、快照身份 |
-| `script/runner_common.py`、`script/compact_csv.py` | 14 个吞吐函数的集合 |
+| `script/throughput/build.py` | 构建族、二元函数、仅归档函数、编译器 ABI 族、入口符号、快照身份 |
+| `script/runner_common.py`、`script/throughput/compact_csv.py` | 14 个吞吐函数的集合 |
 | `script/latency/build_latency.py`、`iterate_paired.py` | 配对协议族与 binary32 族 |
 | `script/accuracy/gate.py`、`mpfr_accuracy.py`、`rounding_accuracy.py` | 精度语料、门禁夹具、语义/状态模型、真值函数 |
 | `script/accuracy/frm_observe.py`、`rounding_group_compare.py` | SEW 宽度 |

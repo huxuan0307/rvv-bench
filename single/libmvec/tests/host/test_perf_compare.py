@@ -10,10 +10,12 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "script"
+sys.path.insert(0, str(SCRIPT / "throughput"))
 sys.path.insert(0, str(SCRIPT))
 try:
     import perf_compare as M
 finally:
+    sys.path.pop(0)
     sys.path.pop(0)
 
 

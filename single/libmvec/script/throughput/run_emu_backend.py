@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import runner_common as common
 
 
@@ -19,8 +21,9 @@ def prepare(run, metadata, runner):
     run = Path(run)
     frozen = run / 'backend-source'
     frozen.mkdir()
-    for name in ('run_emu_backend.py', 'runner_common.py'):
-        shutil.copy2(Path(__file__).with_name(name), frozen / name)
+    for name, source in (('run_emu_backend.py', Path(__file__).resolve()),
+                         ('runner_common.py', Path(__file__).resolve().parents[1] / 'runner_common.py')):
+        shutil.copy2(source, frozen / name)
     proxy = run / 'run-emu-proxy'
     proxy.write_text('#!' + sys.executable + '\nimport sys\n'
                      + 'sys.path.insert(0, ' + repr(str(frozen)) + ')\n'

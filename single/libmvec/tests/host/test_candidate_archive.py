@@ -44,6 +44,7 @@ def load(name, relative):
 
 
 builder = load('candidate_archive', 'migration/build_candidate_archive.py')
+sys.path.insert(0, str(SCRIPT / 'throughput'))
 sys.path.insert(0, str(SCRIPT))
 import compact_csv  # noqa: E402
 import runner_common  # noqa: E402
@@ -275,7 +276,7 @@ class SplitGateTests(unittest.TestCase):
         shutil.rmtree(cls._prefix, ignore_errors=True)
 
     def run_build(self, *argv):
-        script = SCRIPT / 'build.py'
+        script = SCRIPT / 'throughput' / 'build.py'
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run([sys.executable, '-B', str(script), *argv],
                                   cwd=tmp, capture_output=True, text=True)
@@ -378,7 +379,7 @@ class ScalarBaselineBuildTests(unittest.TestCase):
                 encoding='utf-8')
             out = root / 'out'
             proc = subprocess.run(
-                [sys.executable, '-B', str(SCRIPT / 'build.py'),
+                [sys.executable, '-B', str(SCRIPT / 'throughput' / 'build.py'),
                  '--prefix', str(STABLE_PREFIX), '--data-dir', str(data),
                  '--output', str(out), '--case', CANDIDATE, '--profile', 'grid',
                  '--lengths', '16', '--batches', '1', '--timing-repeat', '1',

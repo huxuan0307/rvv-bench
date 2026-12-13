@@ -7,7 +7,7 @@
 > [README.zh.md](README.zh.md) 与 [TOOLS.zh.md](TOOLS.zh.md)，精度工具的当前路径在 `script/accuracy/`。
 >
 > 路径迁移：旧 `$SRC/math/build.py` 与 `math/` 无当前等价，旧的 `entries/` + `kernels/` 算法构建器
-> 已删除；旧 `$SRC/build.py` 对应 `script/build.py`；旧 `$SRC/run.py`、
+> 已删除；旧 `$SRC/build.py` 对应 `script/throughput/build.py`；旧 `$SRC/run.py`、
 > `collect.py`、`build_trace.py`、`run_trace_*.py` 对应 `script/` 下同名脚本；旧 `$SRC/test_*.py`
 > 对应 `tests/host/`。以各脚本 `--help` 为准。
 
@@ -47,11 +47,11 @@ NEMU=/absolute/path/to/riscv64-nemu-interpreter
 DRIVER="$E/runs/$(date +%Y%m%d-%H%M%S)-manual-driver"
 mkdir "$DRIVER"
 RUN="$E/runs/$(date +%Y%m%d-%H%M%S)-log-baseline-nemu"
-(cd "$DRIVER" && python3 -B "$SRC/script/run.py" nemu \
+(cd "$DRIVER" && python3 -B "$SRC/script/throughput/run.py" nemu \
   --manifest "$E/build/log-baseline-n16-nx-nolto/manifest.json" \
   --nemu "$NEMU" --output "$RUN" --jobs 1 --max-instr 500000000 --timeout 180s \
   >nemu.stdout.log 2>nemu.stderr.log)
-(cd "$DRIVER" && python3 -B "$SRC/script/collect.py" --run "$RUN" --require-complete \
+(cd "$DRIVER" && python3 -B "$SRC/script/throughput/collect.py" --run "$RUN" --require-complete \
   >collect.stdout.log 2>collect.stderr.log)
 ```
 
@@ -61,12 +61,12 @@ RUN="$E/runs/$(date +%Y%m%d-%H%M%S)-log-baseline-nemu"
 
 ```sh
 RUN="$E/runs/$(date +%Y%m%d-%H%M%S)-log-baseline-gsim"
-(cd "$DRIVER" && python3 -B "$SRC/script/run.py" gsim \
+(cd "$DRIVER" && python3 -B "$SRC/script/throughput/run.py" gsim \
   --manifest "$E/build/log-baseline-n16-nx-nolto/manifest.json" \
   --output "$RUN" --case perf-log --jobs 1 --timeout 48h \
   --emu /absolute/path/to/nonstatic-gsim --reference /absolute/path/to/refmodel.so \
   >gsim.stdout.log 2>gsim.stderr.log)
-(cd "$DRIVER" && python3 -B "$SRC/script/collect.py" --run "$RUN" --require-complete \
+(cd "$DRIVER" && python3 -B "$SRC/script/throughput/collect.py" --run "$RUN" --require-complete \
   >gsim-collect.stdout.log 2>gsim-collect.stderr.log)
 ```
 

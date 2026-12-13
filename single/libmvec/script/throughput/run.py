@@ -3,9 +3,9 @@
 
 Examples (from the repository root)::
 
-  python3 single/libmvec/script/run.py nemu --manifest "$MANIFEST" \\
+  python3 single/libmvec/script/throughput/run.py nemu --manifest "$MANIFEST" \\
       --nemu "$NEMU" --output "$NEMU_RUN"
-  python3 single/libmvec/script/run.py gsim --manifest "$MANIFEST" \\
+  python3 single/libmvec/script/throughput/run.py gsim --manifest "$MANIFEST" \\
       --emu "$EMU" --reference "$REF" \\
       --output "$GSIM_RUN" --case perf-log
 
@@ -30,7 +30,10 @@ import re
 from pathlib import Path
 import shutil
 import signal
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import runner_common as common
 
@@ -218,7 +221,7 @@ def prepare(args):
         'manifest': manifest_identity,
         'tools': tools,
         'runner_sources': {p.name: common.identity(p) for p in
-                           (HERE/'run.py', HERE/'runner_common.py', HERE/'collect.py', HERE/'compact_csv.py', HERE/'run_emu_backend.py')},
+                           (HERE/'run.py', HERE.parent/'runner_common.py', HERE/'collect.py', HERE/'compact_csv.py', HERE/'run_emu_backend.py')},
         'policy': {
             'jobs': args.jobs,
             'backend': getattr(args, 'backend', 'direct'),

@@ -3,8 +3,8 @@
 
 Usage::
 
-  python3 single/libmvec/script/collect.py --run RUN_DIRECTORY
-  python3 single/libmvec/script/collect.py --run RUN_DIRECTORY --require-complete
+  python3 single/libmvec/script/throughput/collect.py --run RUN_DIRECTORY
+  python3 single/libmvec/script/throughput/collect.py --run RUN_DIRECTORY --require-complete
 
 The collector reads ``run-metadata.json``, the immutable manifest snapshot,
 ``runner-state.json``, per-case ``result.json`` and guest logs.  It rewrites only
@@ -38,6 +38,8 @@ from pathlib import Path
 import re
 import statistics
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import runner_common as common
 import compact_csv

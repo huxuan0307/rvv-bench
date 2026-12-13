@@ -21,7 +21,7 @@
 
 - manifest 为 `lto=false`、`direct_interface=nx`、`profile=n16`、`build_status=built`，且 `perf-log`
   case 已成功构建；源 ELF/BIN 的 sha256 与 manifest 记录一致。
-- 源构建必须带**显式替换数学库**（构建时用 `script/build.py --math-archive <archive>`，而不是安装版
+- 源构建必须带**显式替换数学库**（构建时用 `script/throughput/build.py --math-archive <archive>`，而不是安装版
   `libmvec.a`）：`manifest.math_archive` 存在且 sha256 一致；链接 trace 中数学符号必须来自该归档的
   `logvec.o`，若出现 `libmvec.a(` 立即拒绝（避免安装库冒充候选）。
 - 冻结 `trace.c`：默认从 manifest sources 的**新键** `single/libmvec/trace/trace.c`（源构建快照中的

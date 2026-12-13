@@ -17,7 +17,7 @@
 
 | 目的 | 当前入口 | 说明 |
 |---|---|---|
-| 吞吐协议、CSV v2/v3 与证据边界 | [throughput/README.md](throughput/README.md) | `script/` 下 build/run/collect/perf_compare；v3 质量门槛与 v2 历史口径分开 |
+| 吞吐协议、CSV v2/v3 与证据边界 | [throughput/README.md](throughput/README.md) | `script/throughput/` 下 build/run/collect/perf_compare/iterate_throughput；v3 质量门槛与 v2 历史口径分开 |
 | 单次调用延迟/配对性能 | [延迟与配对框架](latency/README.zh.md) | `script/latency/` 下的构建、运行和解析入口；配对协议 2 与吞吐 CSV3 独立 |
 | 正确性、ABI、数值与主机测试 | [tests/README.md](tests/README.md) | 源码在 `tests/abi/`、`tests/unit/`、`tests/accuracy/`；入口在 `script/accuracy/`，主机测试在 `tests/host/` |
 | 冻结 glibc / SLEEF 共享输入 | [上游语料生成](UPSTREAM-CORPUS.zh.md) | 显式上游配方、f32/f64 位型、MPFR RNE 参考值和可选兼容头；仅宿主侧，不运行仿真 |
@@ -39,14 +39,14 @@ PREFIX=/absolute/path/to/gcc-install-prefix
 DATA=/absolute/path/to/frozen-perf-headers
 NEMU=/absolute/path/to/riscv64-nemu-interpreter
 
-python3 -B single/libmvec/script/build.py --prefix "$PREFIX" --data-dir "$DATA" \
+python3 -B single/libmvec/script/throughput/build.py --prefix "$PREFIX" --data-dir "$DATA" \
   --case log --profile format-smoke --output "$OUT/build" \
   >"$OUT/log/build.stdout" 2>"$OUT/log/build.stderr"
-python3 -B single/libmvec/script/run.py nemu \
+python3 -B single/libmvec/script/throughput/run.py nemu \
   --manifest "$OUT/build/manifest.json" --nemu "$NEMU" \
   --output "$OUT/nemu" --case perf-log --jobs 1 --timeout 120s \
   >"$OUT/log/nemu.stdout" 2>"$OUT/log/nemu.stderr"
-python3 -B single/libmvec/script/collect.py --run "$OUT/nemu" --require-complete
+python3 -B single/libmvec/script/throughput/collect.py --run "$OUT/nemu" --require-complete
 ```
 
 NEMU 通过后才考虑非 static gsim；gsim 必须显式给 `--emu`、`--reference`，并另建日期运行
@@ -54,7 +54,7 @@ NEMU 通过后才考虑非 static gsim；gsim 必须显式给 `--emu`、`--refer
 
 ## 目录概览
 
-- `script/`：公共构建/运行/采集/对比入口；`script/accuracy/` 为数值与 ABI 分析入口。
+- `script/`：跨功能共享模块（`runner_common.py`、`function_registry.py`）与 trace/波形工具；按功能分 `script/throughput/`（吞吐）、`script/latency/`（延迟）、`script/accuracy/`（精度）、`script/migration/`（候选归档）。
 - `throughput/`、`runtime/`：吞吐 C 源码、RNE/TLS 运行时；吞吐协议说明在 `throughput/README.md`。
 - `tests/`：`abi/`、`unit/`、`accuracy/` 的目标侧源码，`host/` 的主机测试；总说明见 `tests/README.md`。
 - `latency/`：配对和历史延迟的 C 驱动、探针与[协议说明](latency/README.zh.md)；工具在 `script/latency/`。

@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[2] / "script"
+sys.path.insert(0, str(SCRIPT / "throughput"))
 sys.path.insert(0, str(SCRIPT))
 
 import build

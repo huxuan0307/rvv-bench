@@ -5,10 +5,12 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[2] / "script"
+sys.path.insert(0, str(SCRIPT / "throughput"))
 sys.path.insert(0, str(SCRIPT))
 try:
     import compact_csv as M
 finally:
+    sys.path.pop(0)
     sys.path.pop(0)
 
 
