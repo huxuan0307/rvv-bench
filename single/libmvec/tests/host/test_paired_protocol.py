@@ -335,3 +335,7 @@ class ProtocolTests(unittest.TestCase):
             wire.parse_wire(io.StringIO(text), self.plan)
         with self.assertRaises(ValueError):
             run_latency.audit_lat(text.replace('LAT,entry', 'removed,entry'), '')
+
+
+if __name__ == '__main__':
+    unittest.main()
